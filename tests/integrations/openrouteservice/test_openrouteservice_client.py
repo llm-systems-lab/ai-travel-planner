@@ -41,7 +41,7 @@ async def test_get_directions_sends_expected_request() -> None:
 
     assert result == {"routes": []}
     assert captured["method"] == "POST"
-    assert captured["path"] == "/v2/directions/driving-car"
+    assert captured["path"] == "/openrouteservice/v2/directions/driving-car/json"
     assert captured["auth"] == "test-key"
     assert captured["body"] == {
         "coordinates": [[8.681495, 49.41461], [8.687872, 49.420318]]
@@ -64,7 +64,7 @@ async def test_get_directions_forwards_extra_params() -> None:
             instructions=False,
         )
 
-    assert captured["path"] == "/v2/directions/cycling-regular"
+    assert captured["path"] == "/openrouteservice/v2/directions/cycling-regular/json"
     assert captured["body"] == {
         "coordinates": [[8.681495, 49.41461], [8.687872, 49.420318]],
         "instructions": False,
@@ -90,7 +90,7 @@ async def test_get_distance_matrix_sends_expected_request() -> None:
 
     assert result == {"durations": [], "distances": []}
     assert captured["method"] == "POST"
-    assert captured["path"] == "/v2/matrix/driving-car"
+    assert captured["path"] == "/openrouteservice/v2/matrix/driving-car"
     assert captured["auth"] == "test-key"
     assert captured["body"] == {
         "locations": [[8.681495, 49.41461], [8.687872, 49.420318]],
