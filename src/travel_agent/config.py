@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     # Travel data APIs
     serpapi_api_key: str | None = None
     geoapify_api_key: str | None = None
+    openrouteservice_api_key: str | None = None
     google_maps_api_key: str | None = None
     amadeus_api_key: str | None = None
     amadeus_api_secret: str | None = None
