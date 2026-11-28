@@ -1,0 +1,36 @@
+"""Application configuration loaded from environment variables and `.env`."""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the Travel Planning Agent."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "AI Travel Planner"
+    app_version: str = "0.1.0"
+    app_env: str = "development"
+    log_level: str = "INFO"
+
+    # LLM / AI provider API keys
+    openai_api_key: str | None = None
+    anthropic_api_key: str | None = None
+    google_api_key: str | None = None
+
+    # Travel data APIs
+    google_maps_api_key: str | None = None
+    amadeus_api_key: str | None = None
+    amadeus_api_secret: str | None = None
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached `Settings` instance."""
+    return Settings()
