@@ -1,5 +1,4 @@
 import asyncio
-import json
 
 from travel_agent.integrations.open_meteo.client import OpenMeteoClient
 

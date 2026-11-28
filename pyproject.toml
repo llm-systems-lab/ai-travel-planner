@@ -50,3 +50,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["travel_agent"]
+
+[tool.mypy]
+mypy_path = "src"
+python_version = "3.13"

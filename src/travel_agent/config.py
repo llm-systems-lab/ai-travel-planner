@@ -32,8 +32,15 @@ class Settings(BaseSettings):
     amadeus_api_key: str | None = None
     amadeus_api_secret: str | None = None
 
+    # Telegram
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:
     """Return a cached `Settings` instance."""
     return Settings()
+
+
+settings = get_settings()
