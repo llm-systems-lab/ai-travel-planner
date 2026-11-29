@@ -1,0 +1,90 @@
+"""Travel Search MCP server exposing SerpApi flight and hotel search tools.
+
+The server reuses the existing :class:`SerpApiClient` and shares a single
+client for the whole server lifetime via a lifespan context manager.
+
+Run with stdio transport::
+
+    uv run python -m travel_agent.mcp_servers.travel_search.server
+"""
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from mcp.server.mcpserver import Context, MCPServer
+
+from travel_agent.integrations.serpapi import SerpApiClient, SerpApiError
+
+
+@asynccontextmanager
+async def _lifespan(_server: MCPServer) -> AsyncGenerator[SerpApiClient]:
+    """Provide a single shared ``SerpApiClient`` for the server's lifetime."""
+    async with SerpApiClient() as client:
+        yield client
+
+
+server = MCPServer("travel-search", lifespan=_lifespan)
+
+
+def _client(ctx: Context[SerpApiClient]) -> SerpApiClient:
+    return ctx.request_context.lifespan_context
+
+
+@server.tool()
+async def search_flights(
+    ctx: Context[SerpApiClient],
+    departure_id: str,
+    arrival_id: str,
+    outbound_date: str,
+    return_date: str | None = None,
+    flight_type: int = 2,
+) -> dict[str, Any]:
+    """Search Google Flights for flights between two locations and dates.
+
+    ``departure_id`` and ``arrival_id`` are IATA codes or Google location IDs,
+    and dates use ``YYYY-MM-DD``. Returns the raw SerpApi response.
+    """
+    client = _client(ctx)
+    try:
+        return await client.search_flights(
+            departure_id=departure_id,
+            arrival_id=arrival_id,
+            outbound_date=outbound_date,
+            return_date=return_date,
+            type=flight_type,
+        )
+    except SerpApiError as exc:
+        raise RuntimeError(f"Flight search failed: {exc}") from exc
+
+
+@server.tool()
+async def search_hotels(
+    ctx: Context[SerpApiClient],
+    q: str,
+    check_in_date: str,
+    check_out_date: str,
+) -> dict[str, Any]:
+    """Search Google Hotels for a query and stay dates.
+
+    ``q`` is a free-text search (for example ``"hotels in Paris"``) and dates
+    use ``YYYY-MM-DD``. Returns the raw SerpApi response.
+    """
+    client = _client(ctx)
+    try:
+        return await client.search_hotels(
+            q=q,
+            check_in_date=check_in_date,
+            check_out_date=check_out_date,
+        )
+    except SerpApiError as exc:
+        raise RuntimeError(f"Hotel search failed: {exc}") from exc
+
+
+def main() -> None:
+    """Run the server using stdio transport."""
+    server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

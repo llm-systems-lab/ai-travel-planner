@@ -1,6 +1,6 @@
 """Tests for the Open-Meteo integration."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
 import httpx
@@ -17,7 +17,7 @@ EXPECTED_DAILY = (
 
 
 @asynccontextmanager
-async def make_client(handler: Handler) -> AsyncIterator[OpenMeteoClient]:
+async def make_client(handler: Handler) -> AsyncGenerator[OpenMeteoClient]:
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as http_client:
         yield OpenMeteoClient(client=http_client)

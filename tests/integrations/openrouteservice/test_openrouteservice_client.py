@@ -1,7 +1,7 @@
 """Tests for the OpenRouteService integration."""
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
 import httpx
@@ -17,7 +17,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 @asynccontextmanager
-async def make_client(handler: Handler) -> AsyncIterator[OpenRouteServiceClient]:
+async def make_client(handler: Handler) -> AsyncGenerator[OpenRouteServiceClient]:
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as http_client:
         yield OpenRouteServiceClient(api_key="test-key", client=http_client)

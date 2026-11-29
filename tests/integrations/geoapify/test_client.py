@@ -1,6 +1,6 @@
 """Tests for the Geoapify integration."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
 import httpx
@@ -13,7 +13,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 @asynccontextmanager
-async def make_client(handler: Handler) -> AsyncIterator[GeoapifyClient]:
+async def make_client(handler: Handler) -> AsyncGenerator[GeoapifyClient]:
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as http_client:
         yield GeoapifyClient(api_key="test-key", client=http_client)

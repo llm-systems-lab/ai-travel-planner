@@ -1,8 +1,9 @@
 """Tests for the Telegram Bot API integration."""
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 import pytest
@@ -13,14 +14,14 @@ from travel_agent.integrations.telegram import TelegramClient, TelegramError
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
-def build_settings(**overrides: object) -> Settings:
+def build_settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, **overrides)
 
 
 @asynccontextmanager
 async def make_client(
     handler: Handler, settings: Settings
-) -> AsyncIterator[TelegramClient]:
+) -> AsyncGenerator[TelegramClient]:
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as http_client:
         yield TelegramClient(client=http_client, settings=settings)
