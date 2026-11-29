@@ -1,11 +1,16 @@
 """Pydantic schemas for the Travel Planning Agent."""
 
-from datetime import date
-from typing import Literal
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 TravelPace = Literal["relaxed", "moderate", "packed"]
+CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
+Longitude = Annotated[float, Field(ge=-180, le=180)]
+Rating = Annotated[float, Field(ge=0, le=5)]
 
 
 class TravelRequest(BaseModel):
@@ -62,3 +67,109 @@ class TravelRequest(BaseModel):
         if self.return_date <= self.departure_date:
             raise ValueError("return_date must be later than departure_date")
         return self
+
+
+class FlightOption(BaseModel):
+    """A normalized flight search result."""
+
+    airline: str
+    flight_number: str | None = None
+    departure_airport: str
+    arrival_airport: str
+    departure_at: datetime
+    arrival_at: datetime
+    duration_minutes: int = Field(ge=0)
+    stops: int = Field(ge=0)
+    price: Decimal = Field(ge=0)
+    currency: CurrencyCode
+    booking_url: str | None = None
+
+
+class HotelOption(BaseModel):
+    """A normalized hotel search result."""
+
+    name: str
+    address: str | None = None
+    rating: Rating | None = None
+    price_total: Decimal | None = Field(default=None, ge=0)
+    price_per_night: Decimal | None = Field(default=None, ge=0)
+    currency: CurrencyCode
+    check_in_date: date
+    check_out_date: date
+    amenities: list[str] = Field(default_factory=list)
+    booking_url: str | None = None
+    latitude: Latitude | None = None
+    longitude: Longitude | None = None
+
+
+class Place(BaseModel):
+    """A normalized attraction or restaurant."""
+
+    name: str
+    category: str
+    address: str | None = None
+    description: str | None = None
+    latitude: Latitude
+    longitude: Longitude
+    rating: Rating | None = None
+    website: str | None = None
+    estimated_visit_duration_minutes: int | None = Field(default=None, ge=0)
+
+
+class DailyWeather(BaseModel):
+    """A single day of forecast weather."""
+
+    date: date
+    weather_code: int | None = None
+    temperature_max: float | None = None
+    temperature_min: float | None = None
+    precipitation_probability: float | None = Field(default=None, ge=0, le=100)
+    precipitation_sum: float | None = Field(default=None, ge=0)
+    wind_speed_max: float | None = Field(default=None, ge=0)
+
+
+class WeatherForecast(BaseModel):
+    """Weather information for a destination."""
+
+    latitude: Latitude
+    longitude: Longitude
+    timezone: str
+    forecast_available: bool
+    days: list[DailyWeather] = Field(default_factory=list)
+
+
+class ItineraryActivity(BaseModel):
+    """A single activity within a day of the itinerary."""
+
+    time: str | None = None
+    name: str
+    category: str
+    description: str | None = None
+    location: str | None = None
+    latitude: Latitude | None = None
+    longitude: Longitude | None = None
+    duration_minutes: int | None = Field(default=None, ge=0)
+    estimated_cost: Decimal | None = Field(default=None, ge=0)
+    currency: CurrencyCode | None = None
+
+
+class ItineraryDay(BaseModel):
+    """A single day of the trip itinerary."""
+
+    date: date
+    title: str
+    activities: list[ItineraryActivity] = Field(default_factory=list)
+
+
+class TravelPlan(BaseModel):
+    """The complete normalized result of travel planning."""
+
+    request: TravelRequest
+    flight_options: list[FlightOption] = Field(default_factory=list)
+    hotel_options: list[HotelOption] = Field(default_factory=list)
+    weather: WeatherForecast | None = None
+    places: list[Place] = Field(default_factory=list)
+    itinerary: list[ItineraryDay] = Field(default_factory=list)
+    estimated_total_cost: Decimal | None = Field(default=None, ge=0)
+    currency: CurrencyCode
+    notes: list[str] = Field(default_factory=list)
