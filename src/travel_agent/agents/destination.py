@@ -1,0 +1,145 @@
+"""Destination Agent: attractions, restaurants and weather research.
+
+The agent reuses the existing Travel Discovery MCP Server (``geocode``,
+``search_attractions``, ``search_restaurants``, ``search_places``) and Travel
+Conditions MCP Server (``get_weather_forecast``) through the installed LangChain
+MCP adapter (:class:`langchain.mcp.MCPAdapter`, built on FastMCP).
+"""
+
+import os
+from pathlib import Path
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain.mcp import MCPAdapter
+from langchain_core.tools import BaseTool
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+from travel_agent.config import Settings, get_settings
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+TRAVEL_DISCOVERY_SERVER = "travel-discovery"
+TRAVEL_CONDITIONS_SERVER = "travel-conditions"
+
+EXPECTED_TOOL_NAMES = (
+    "geocode",
+    "search_attractions",
+    "search_restaurants",
+    "search_places",
+    "get_weather_forecast",
+)
+
+SYSTEM_PROMPT = (
+    "You are the Destination Agent for an AI travel planner. You are "
+    "responsible exclusively for researching the destination using only the "
+    "provided tools: `geocode`, `search_attractions`, `search_restaurants`, "
+    "`search_places` and `get_weather_forecast`.\n\n"
+    "Rules:\n"
+    "- Start by geocoding the destination to obtain its coordinates, then use "
+    "those coordinates for place and weather searches.\n"
+    "- Research attractions with `search_attractions` and restaurants with "
+    "`search_restaurants`; use `search_places` for other place categories.\n"
+    "- Retrieve the weather forecast for the destination with "
+    "`get_weather_forecast` for the requested dates.\n"
+    "- Use the exact destination and dates from the request; never silently "
+    "substitute an approximate location or dates.\n"
+    "- Respect the traveller's interests and preferences where the tools "
+    "support them.\n"
+    "- Never invent places, addresses, categories, descriptions, coordinates, "
+    "ratings, websites or weather values; report only what the tools return.\n"
+    "- Clearly distinguish a search that was unavailable or failed from a "
+    "successful search that returned no results.\n"
+    "- Avoid unnecessary repeated searches for the same request."
+)
+
+
+def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:
+    """Create the configured Gemini chat model.
+
+    Construction performs no network request; the model is only contacted when
+    the agent is invoked.
+    """
+    resolved = settings or get_settings()
+    api_key = resolved.gemini_api_key or resolved.google_api_key
+    if not api_key:
+        raise ValueError(
+            "GEMINI_API_KEY is not configured. Set it in the environment or `.env`."
+        )
+    return ChatGoogleGenerativeAI(
+        model=resolved.gemini_model,
+        google_api_key=api_key,
+    )
+
+
+def _server_config(server_name: str, module: str) -> dict[str, Any]:
+    """Build a single-server MCPAdapter config (same shape as the transport agent).
+
+    The server runs from the project root via ``uv run --project`` and the src
+    layout is added to ``PYTHONPATH`` so it can import ``travel_agent``.
+    """
+    return {
+        "mcpServers": {
+            server_name: {
+                "command": "uv",
+                "args": [
+                    "run",
+                    "--project",
+                    str(PROJECT_ROOT),
+                    "python",
+                    "-m",
+                    module,
+                ],
+                "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+            }
+        }
+    }
+
+
+def build_discovery_mcp_config() -> dict[str, Any]:
+    """MCPAdapter config for the Travel Discovery server."""
+    return _server_config(
+        TRAVEL_DISCOVERY_SERVER, "travel_agent.mcp_servers.travel_discovery.server"
+    )
+
+
+def build_conditions_mcp_config() -> dict[str, Any]:
+    """MCPAdapter config for the Travel Conditions server."""
+    return _server_config(
+        TRAVEL_CONDITIONS_SERVER, "travel_agent.mcp_servers.travel_conditions.server"
+    )
+
+
+def _select_expected_tools(tools: list[BaseTool]) -> list[BaseTool]:
+    """Return only the expected tools, or raise if any is missing."""
+    available = {tool.name for tool in tools}
+    missing = [name for name in EXPECTED_TOOL_NAMES if name not in available]
+    if missing:
+        available_text = ", ".join(sorted(available)) or "none"
+        raise RuntimeError(
+            "Destination MCP servers are missing expected tools: "
+            f"{', '.join(missing)} (available: {available_text})."
+        )
+    return [tool for tool in tools if tool.name in EXPECTED_TOOL_NAMES]
+
+
+async def create_destination_agent() -> Any:
+    """Create the Destination Agent with the Discovery and Conditions tools.
+
+    Both MCP adapters are open for the duration of the factory; the agent is
+    built inside their contexts and returned after they exit. The tools keep
+    their MCP client and open a short-lived session per invocation, so the
+    agent stays callable afterwards.
+    """
+    model = build_gemini_model()
+
+    async with (
+        MCPAdapter(build_discovery_mcp_config()) as discovery,
+        MCPAdapter(build_conditions_mcp_config()) as conditions,
+    ):
+        discovery_tools = await discovery.list_tools()
+        conditions_tools = await conditions.list_tools()
+        tools = _select_expected_tools([*discovery_tools, *conditions_tools])
+        agent = create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)
+
+    return agent
