@@ -101,11 +101,22 @@ def itinerary_response() -> ItineraryResponse:
     )
 
 
+class RateLimitError(Exception):
+    """A stand-in for Gemini's 429 RESOURCE_EXHAUSTED error."""
+
+    def __init__(self) -> None:
+        super().__init__("429 RESOURCE_EXHAUSTED. Please retry in 0s.")
+        self.code = 429
+
+
 class FakeAgent:
-    def __init__(self, response: Any) -> None:
+    def __init__(self, response: Any, *, invoke_error: Exception | None = None) -> None:
         self._response = response
+        self._invoke_error = invoke_error
 
     async def ainvoke(self, _input: Any) -> dict[str, Any]:
+        if self._invoke_error is not None:
+            raise self._invoke_error
         return {"structured_response": self._response}
 
 
@@ -115,6 +126,7 @@ def install_agents(
     transport: Any = "ok",
     destination: Any = "ok",
     itinerary: Any = "ok",
+    itinerary_invoke_error: Exception | None = None,
     notification_error: Exception | None = None,
     calls: list[str] | None = None,
     on_transport: Any = None,
@@ -123,31 +135,39 @@ def install_agents(
     """Patch the agent factories and notification with recording mocks."""
     recorded = calls if calls is not None else []
 
-    def factory(name: str, outcome: Any, response: Any, hook: Any):
+    def factory(name: str, outcome: Any, response: Any, hook: Any, invoke_error: Any):
         async def _factory() -> Any:
             recorded.append(name)
             if hook is not None:
                 await hook()
             if isinstance(outcome, Exception):
                 raise outcome
-            return FakeAgent(response)
+            return FakeAgent(response, invoke_error=invoke_error)
 
         return _factory
 
     monkeypatch.setattr(
         nodes,
         "create_transport_agent",
-        factory("transport", transport, transport_response(), on_transport),
+        factory("transport", transport, transport_response(), on_transport, None),
     )
     monkeypatch.setattr(
         nodes,
         "create_destination_agent",
-        factory("destination", destination, destination_response(), on_destination),
+        factory(
+            "destination", destination, destination_response(), on_destination, None
+        ),
     )
     monkeypatch.setattr(
         nodes,
         "create_itinerary_agent",
-        factory("itinerary", itinerary, itinerary_response(), None),
+        factory(
+            "itinerary",
+            itinerary,
+            itinerary_response(),
+            None,
+            itinerary_invoke_error,
+        ),
     )
 
     async def fake_notification(_text: str) -> None:
@@ -318,3 +338,140 @@ async def test_transport_node_is_idempotent_on_retry(
 
     assert second == {}
     assert len(first["flight_options"]) == 1
+
+
+def test_itinerary_prompt_excludes_flight_options() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = transport_response().flight_options
+    state["hotel_options"] = transport_response().hotel_options
+    state["places"] = destination_response().places
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert "LOT" not in prompt
+    assert "flight" not in prompt.lower()
+    assert "departure_airport" not in prompt
+
+
+def test_itinerary_prompt_includes_trip_information() -> None:
+    prompt = nodes._itinerary_prompt(create_initial_state(make_request()))
+
+    assert "London, United Kingdom" in prompt
+    assert "2026-12-15" in prompt
+    assert "2026-12-17" in prompt
+    assert "moderate" in prompt
+    assert "PLN" in prompt
+
+
+def test_itinerary_prompt_includes_only_selected_fields() -> None:
+    state = create_initial_state(make_request())
+    state["hotel_options"] = [
+        HotelOption(
+            name="Central Hotel",
+            address="secret address",
+            currency="PLN",
+            check_in_date=date(2026, 12, 15),
+            check_out_date=date(2026, 12, 17),
+            booking_url="https://secret.example",
+            latitude=51.5,
+            longitude=-0.1,
+        )
+    ]
+    state["places"] = [
+        Place(
+            name="Tower of London",
+            category="tourism.attraction",
+            description="Historic castle",
+            latitude=51.5081,
+            longitude=-0.0759,
+            rating=4.7,
+            website="https://secret.example",
+        )
+    ]
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert "Central Hotel" in prompt
+    assert "51.5" in prompt
+    assert "secret address" not in prompt
+    assert "https://secret.example" not in prompt
+    assert "Tower of London" in prompt
+    assert "Historic castle" in prompt
+    assert "4.7" in prompt
+
+
+def test_itinerary_prompt_limits_places() -> None:
+    state = create_initial_state(make_request())
+    state["places"] = [
+        Place(
+            name=f"Place {index}",
+            category=f"category.{index % 4}",
+            latitude=51.5,
+            longitude=-0.1,
+        )
+        for index in range(40)
+    ]
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert prompt.count('"name": "Place ') == nodes.MAX_PLACES_IN_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_itinerary_retries_rate_limit_error() -> None:
+    attempts = {"count": 0}
+
+    class FlakyAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RateLimitError()
+            return {"structured_response": itinerary_response()}
+
+    result = await nodes._invoke_itinerary_agent(FlakyAgent(), "prompt")
+
+    assert attempts["count"] == 2
+    assert result["structured_response"] is not None
+
+
+@pytest.mark.asyncio
+async def test_itinerary_does_not_retry_other_errors() -> None:
+    attempts = {"count": 0}
+
+    class FailingAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            attempts["count"] += 1
+            raise ValueError("bad request")
+
+    with pytest.raises(ValueError, match="bad request"):
+        await nodes._invoke_itinerary_agent(FailingAgent(), "prompt")
+
+    assert attempts["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_itinerary_exhausts_retries_and_raises() -> None:
+    attempts = {"count": 0}
+
+    class AlwaysRateLimited:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            attempts["count"] += 1
+            raise RateLimitError()
+
+    with pytest.raises(RateLimitError):
+        await nodes._invoke_itinerary_agent(AlwaysRateLimited(), "prompt")
+
+    assert attempts["count"] == nodes.MAX_ITINERARY_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_graph_handles_exhausted_itinerary_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_agents(monkeypatch, itinerary_invoke_error=RateLimitError())
+
+    result = await invoke()
+
+    assert result["status"] == "completed"
+    assert result["final_plan"] is not None
+    assert any("Itinerary Agent failed" in error for error in result["errors"])

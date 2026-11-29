@@ -16,6 +16,10 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from travel_agent.integrations.serpapi import SerpApiClient, SerpApiError
 
+# SerpApi reports an empty Google Flights result as an error; treat it as a
+# normal "no results" outcome rather than a fatal failure.
+NO_RESULTS_MARKER = "returned any results"
+
 
 @asynccontextmanager
 async def _lifespan(_server: MCPServer) -> AsyncGenerator[SerpApiClient]:
@@ -55,6 +59,16 @@ async def search_flights(
             type=flight_type,
         )
     except SerpApiError as exc:
+        if NO_RESULTS_MARKER in str(exc).lower():
+            return {
+                "status": "no_results",
+                "flights": [],
+                "message": (
+                    "No flights were found for this search. "
+                    "Do not repeat the same flight search. "
+                    "Continue with hotel search."
+                ),
+            }
         raise RuntimeError(f"Flight search failed: {exc}") from exc
 
 

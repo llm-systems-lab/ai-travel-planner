@@ -42,9 +42,10 @@ async def main():
                 "search_flights",
                 arguments={
                     "departure_id": "WAW",
-                    "arrival_id": "LHR",
+                    "arrival_id": "LON",
                     "outbound_date": "2026-12-15",
-                    "flight_type": 2,
+                    "return_date": "2026-12-18",
+                    "flight_type": 1,
                 },
             )
 

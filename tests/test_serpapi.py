@@ -43,6 +43,7 @@ async def test_search_flights_sends_expected_params() -> None:
     assert captured["arrival_id"] == "AUS"
     assert captured["outbound_date"] == "2026-01-01"
     assert captured["return_date"] == "2026-01-08"
+    assert captured["type"] == "1"
     assert captured["adults"] == "2"
 
 
@@ -62,6 +63,7 @@ async def test_search_flights_omits_return_date_when_not_provided() -> None:
         )
 
     assert "return_date" not in captured
+    assert captured["type"] == "2"
 
 
 @pytest.mark.asyncio

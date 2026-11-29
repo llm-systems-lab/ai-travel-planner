@@ -6,8 +6,11 @@ then turns their research into a day-by-day plan, ``finalize_plan`` assembles th
 the Travel Notification MCP server.
 """
 
+import asyncio
 import json
+import logging
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -21,12 +24,27 @@ from travel_agent.agents.destination import (
 from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_agent
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
 from travel_agent.mcp_client import MCPClient
-from travel_agent.schemas import TravelPlan, TravelRequest
+from travel_agent.schemas import (
+    HotelOption,
+    Place,
+    TravelPlan,
+    TravelRequest,
+    WeatherForecast,
+)
 from travel_agent.state import TravelState
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 NOTIFICATION_SERVER_MODULE = "travel_agent.mcp_servers.travel_notification.server"
+
+MAX_PLACES_IN_PROMPT = 15
+MAX_ITINERARY_ATTEMPTS = 3
+MAX_RETRY_DELAY_SECONDS = 60.0
+_RETRY_DELAY_PATTERN = re.compile(
+    r"retry[^0-9]*([0-9]+(?:\.[0-9]+)?)\s*s", re.IGNORECASE
+)
 
 
 def _transport_prompt(request: TravelRequest) -> str:
@@ -49,20 +67,120 @@ def _destination_prompt(request: TravelRequest) -> str:
     )
 
 
-def _itinerary_prompt(state: TravelState) -> str:
-    request = state["request"]
-    weather = state.get("weather")
-    payload = {
-        "request": request.model_dump(mode="json"),
-        "flight_options": [
-            option.model_dump(mode="json") for option in state.get("flight_options", [])
-        ],
-        "hotel_options": [
-            option.model_dump(mode="json") for option in state.get("hotel_options", [])
-        ],
-        "places": [place.model_dump(mode="json") for place in state.get("places", [])],
-        "weather": weather.model_dump(mode="json") if weather else None,
+def _request_summary(request: TravelRequest) -> dict[str, Any]:
+    """Return only the request fields the itinerary agent needs."""
+    return {
+        "destination": request.destination,
+        "departure_date": request.departure_date.isoformat(),
+        "return_date": request.return_date.isoformat(),
+        "adults": request.adults,
+        "children_ages": request.children_ages,
+        "interests": request.interests,
+        "travel_pace": request.travel_pace,
+        "total_budget": (
+            str(request.total_budget) if request.total_budget is not None else None
+        ),
+        "currency": request.currency,
+        "hotel_preferences": request.hotel_preferences,
+        "additional_notes": request.additional_notes,
     }
+
+
+def _hotel_summary(hotel: HotelOption) -> dict[str, Any]:
+    """Return only the hotel fields useful for itinerary planning."""
+    return {
+        "name": hotel.name,
+        "latitude": hotel.latitude,
+        "longitude": hotel.longitude,
+    }
+
+
+def _place_summary(place: Place) -> dict[str, Any]:
+    """Return only the place fields useful for itinerary planning."""
+    return {
+        "name": place.name,
+        "category": place.category,
+        "latitude": place.latitude,
+        "longitude": place.longitude,
+        "description": place.description,
+        "rating": place.rating,
+    }
+
+
+def _weather_summary(
+    weather: WeatherForecast, request: TravelRequest
+) -> dict[str, Any] | None:
+    """Return the forecast days that fall within the trip, or None."""
+    days = [
+        {
+            "date": day.date.isoformat(),
+            "weather_code": day.weather_code,
+            "temperature_max": day.temperature_max,
+            "temperature_min": day.temperature_min,
+            "precipitation_probability": day.precipitation_probability,
+            "precipitation_sum": day.precipitation_sum,
+            "wind_speed_max": day.wind_speed_max,
+        }
+        for day in weather.days
+        if request.departure_date <= day.date <= request.return_date
+    ]
+    if not days:
+        return None
+    return {"timezone": weather.timezone, "days": days}
+
+
+def _select_places(
+    places: list[Place], interests: list[str], limit: int = MAX_PLACES_IN_PROMPT
+) -> list[Place]:
+    """Pick a limited, varied set of places, preferring interest matches."""
+    if len(places) <= limit:
+        return list(places)
+
+    interest_terms = [term.lower() for term in interests]
+
+    def matches_interest(place: Place) -> bool:
+        text = f"{place.name} {place.category} {place.description or ''}".lower()
+        return any(term in text for term in interest_terms)
+
+    ranked = sorted(
+        places,
+        key=lambda place: (not matches_interest(place), -(place.rating or 0.0)),
+    )
+
+    selected: list[Place] = []
+    seen_categories: set[str] = set()
+    for place in ranked:
+        if place.category not in seen_categories:
+            selected.append(place)
+            seen_categories.add(place.category)
+            if len(selected) >= limit:
+                return selected
+    for place in ranked:
+        if place not in selected:
+            selected.append(place)
+            if len(selected) >= limit:
+                break
+    return selected
+
+
+def _itinerary_prompt(state: TravelState) -> str:
+    """Build a compact itinerary prompt without flight options or raw models."""
+    request = state["request"]
+    payload: dict[str, Any] = {
+        "trip": _request_summary(request),
+        "hotels": [_hotel_summary(hotel) for hotel in state.get("hotel_options", [])],
+        "places": [
+            _place_summary(place)
+            for place in _select_places(state.get("places", []), request.interests)
+        ],
+    }
+
+    weather = state.get("weather")
+    if weather is not None:
+        weather_payload = _weather_summary(weather, request)
+        if weather_payload is not None:
+            payload["weather"] = weather_payload
+
     return (
         "Build a day-by-day itinerary from this research.\n\n"
         f"{json.dumps(payload, indent=2)}\n\n"
@@ -156,6 +274,46 @@ def _has_research(state: TravelState) -> bool:
     )
 
 
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """Return True for Gemini rate-limit (429 / RESOURCE_EXHAUSTED) errors."""
+    if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
+        return True
+    text = str(exc).upper()
+    return "429" in text or "RESOURCE_EXHAUSTED" in text
+
+
+def _retry_delay_seconds(exc: Exception, attempt: int) -> float:
+    """Respect Gemini's suggested retry delay, else use exponential backoff."""
+    delay = getattr(exc, "retry_delay", None)
+    if isinstance(delay, (int, float)):
+        return min(float(delay), MAX_RETRY_DELAY_SECONDS)
+    match = _RETRY_DELAY_PATTERN.search(str(exc))
+    if match:
+        return min(float(match.group(1)), MAX_RETRY_DELAY_SECONDS)
+    return float(2**attempt)
+
+
+async def _invoke_itinerary_agent(agent: Any, prompt: str) -> Any:
+    """Invoke the agent, retrying temporary Gemini rate-limit errors."""
+    payload = {"messages": [{"role": "user", "content": prompt}]}
+    for attempt in range(1, MAX_ITINERARY_ATTEMPTS + 1):
+        try:
+            return await agent.ainvoke(payload)
+        except Exception as exc:
+            if attempt >= MAX_ITINERARY_ATTEMPTS or not _is_rate_limit_error(exc):
+                raise
+            delay = _retry_delay_seconds(exc, attempt)
+            logger.warning(
+                "Itinerary Agent hit a Gemini rate limit (attempt %d/%d); "
+                "retrying in %.1fs",
+                attempt,
+                MAX_ITINERARY_ATTEMPTS,
+                delay,
+            )
+            await asyncio.sleep(delay)
+    raise RuntimeError("Itinerary Agent retry loop exited unexpectedly.")
+
+
 async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     """Run the Itinerary Agent once both research agents have finished."""
     if state.get("itinerary"):
@@ -171,9 +329,7 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
 
     try:
         agent = await create_itinerary_agent()
-        result = await agent.ainvoke(
-            {"messages": [{"role": "user", "content": _itinerary_prompt(state)}]}
-        )
+        result = await _invoke_itinerary_agent(agent, _itinerary_prompt(state))
     except Exception as exc:
         return {
             "status": "planning",

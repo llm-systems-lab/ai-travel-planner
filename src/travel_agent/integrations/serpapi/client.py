@@ -80,12 +80,19 @@ class SerpApiClient:
         except httpx.TimeoutException as exc:
             raise SerpApiError("SerpApi request timed out.") from exc
         except httpx.HTTPStatusError as exc:
+            try:
+                error_data = exc.response.json()
+            except ValueError:
+                error_data = exc.response.text
+
+            print(f"SerpApi HTTP error: {exc.response.status_code}")
+            print(f"SerpApi response: {error_data}")
+
             raise SerpApiError(
-                f"SerpApi returned HTTP {exc.response.status_code}."
+                f"SerpApi returned HTTP {exc.response.status_code}: {error_data}"
             ) from exc
         except httpx.HTTPError as exc:
             raise SerpApiError(f"SerpApi request failed: {exc}") from exc
-
         try:
             data = response.json()
         except ValueError as exc:
@@ -112,9 +119,10 @@ class SerpApiClient:
         """Search Google Flights via SerpApi.
 
         Required parameters follow the Google Flights API documentation:
-        ``departure_id``, ``arrival_id`` and ``outbound_date``. Additional
-        supported parameters (for example ``type``, ``adults`` or ``currency``)
-        can be passed as keyword arguments.
+        ``departure_id``, ``arrival_id`` and ``outbound_date``. The ``type``
+        parameter is derived from ``return_date`` (``"1"`` for a round trip,
+        ``"2"`` for one way). Additional supported parameters (for example
+        ``adults`` or ``currency``) can be passed as keyword arguments.
         """
         query: dict[str, Any] = {
             "departure_id": departure_id,
@@ -124,6 +132,8 @@ class SerpApiClient:
         if return_date is not None:
             query["return_date"] = return_date
         query.update(params)
+        # Google Flights: "1" is round trip (has a return date), "2" is one way.
+        query["type"] = "1" if return_date is not None else "2"
         return await self._search("google_flights", query)
 
     async def search_hotels(

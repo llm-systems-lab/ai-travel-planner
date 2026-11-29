@@ -127,6 +127,32 @@ async def test_search_flights_error_is_wrapped() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_flights_no_results_returns_structured_response() -> None:
+    client = AsyncMock()
+    client.search_flights.side_effect = SerpApiError(
+        "SerpApi error: Google Flights hasn't returned any results for this query."
+    )
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        ctx=ctx,
+    )
+
+    assert result == {
+        "status": "no_results",
+        "flights": [],
+        "message": (
+            "No flights were found for this search. "
+            "Do not repeat the same flight search. "
+            "Continue with hotel search."
+        ),
+    }
+
+
+@pytest.mark.asyncio
 async def test_search_hotels_error_is_wrapped() -> None:
     client = AsyncMock()
     client.search_hotels.side_effect = SerpApiError("SerpApi error: Invalid API key")
