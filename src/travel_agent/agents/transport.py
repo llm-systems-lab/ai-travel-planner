@@ -13,12 +13,23 @@ from langchain.agents import create_agent
 from langchain.mcp import MCPAdapter
 from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
+from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.schemas import FlightOption, HotelOption
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 EXPECTED_TOOL_NAMES = ("search_flights", "search_hotels")
+
+
+class TransportResponse(BaseModel):
+    """Structured research output produced by the Transport Agent."""
+
+    flight_options: list[FlightOption] = Field(default_factory=list)
+    hotel_options: list[HotelOption] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
 
 SYSTEM_PROMPT = (
     "You are the Transport Agent for an AI travel planner. You are responsible "
@@ -105,6 +116,11 @@ async def create_transport_agent() -> Any:
 
     async with MCPAdapter(build_mcp_config()) as adapter:
         tools = _select_expected_tools(await adapter.list_tools())
-        agent = create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)
+        agent = create_agent(
+            model,
+            tools=tools,
+            system_prompt=SYSTEM_PROMPT,
+            response_format=TransportResponse,
+        )
 
     return agent

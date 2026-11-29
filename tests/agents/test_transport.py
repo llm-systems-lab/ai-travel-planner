@@ -9,6 +9,7 @@ from travel_agent.agents import transport
 from travel_agent.agents.transport import (
     EXPECTED_TOOL_NAMES,
     SYSTEM_PROMPT,
+    TransportResponse,
     build_gemini_model,
     build_mcp_config,
     create_transport_agent,
@@ -113,11 +114,16 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
     sentinel_agent = object()
 
     def fake_create_agent(
-        model: Any, tools: Any = None, *, system_prompt: Any = None
+        model: Any,
+        tools: Any = None,
+        *,
+        system_prompt: Any = None,
+        response_format: Any = None,
     ) -> Any:
         captured["model"] = model
         captured["tools"] = tools
         captured["system_prompt"] = system_prompt
+        captured["response_format"] = response_format
         captured["created_inside_context"] = bool(
             captured.get("entered") and not captured.get("exited")
         )
@@ -135,6 +141,7 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
         "search_hotels",
     ]
     assert captured["system_prompt"] == SYSTEM_PROMPT
+    assert captured["response_format"] is TransportResponse
     assert captured["created_inside_context"] is True
     assert captured["exited"] is True
     assert captured["target"]["mcpServers"]["travel-search"]["command"] == "uv"

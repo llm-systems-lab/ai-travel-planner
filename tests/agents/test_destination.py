@@ -11,6 +11,7 @@ from travel_agent.agents.destination import (
     SYSTEM_PROMPT,
     TRAVEL_CONDITIONS_SERVER,
     TRAVEL_DISCOVERY_SERVER,
+    DestinationResponse,
     build_conditions_mcp_config,
     build_discovery_mcp_config,
     build_gemini_model,
@@ -127,11 +128,16 @@ async def test_create_destination_agent_wires_tools_and_prompt(
     sentinel_agent = object()
 
     def fake_create_agent(
-        model: Any, tools: Any = None, *, system_prompt: Any = None
+        model: Any,
+        tools: Any = None,
+        *,
+        system_prompt: Any = None,
+        response_format: Any = None,
     ) -> Any:
         captured["model"] = model
         captured["tools"] = tools
         captured["system_prompt"] = system_prompt
+        captured["response_format"] = response_format
         captured["created_inside_context"] = bool(
             captured["entered"] and not captured["exited"]
         )
@@ -146,6 +152,7 @@ async def test_create_destination_agent_wires_tools_and_prompt(
     assert captured["model"] is sentinel_model
     assert [tool.name for tool in captured["tools"]] == list(EXPECTED_TOOL_NAMES)
     assert captured["system_prompt"] == SYSTEM_PROMPT
+    assert captured["response_format"] is DestinationResponse
     assert captured["created_inside_context"] is True
     assert sorted(captured["entered"]) == sorted(
         [TRAVEL_CONDITIONS_SERVER, TRAVEL_DISCOVERY_SERVER]

@@ -14,8 +14,10 @@ from langchain.agents import create_agent
 from langchain.mcp import MCPAdapter
 from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
+from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.schemas import Place, WeatherForecast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -29,6 +31,15 @@ EXPECTED_TOOL_NAMES = (
     "search_places",
     "get_weather_forecast",
 )
+
+
+class DestinationResponse(BaseModel):
+    """Structured research output produced by the Destination Agent."""
+
+    places: list[Place] = Field(default_factory=list)
+    weather: WeatherForecast | None = None
+    notes: list[str] = Field(default_factory=list)
+
 
 SYSTEM_PROMPT = (
     "You are the Destination Agent for an AI travel planner. You are "
@@ -140,6 +151,11 @@ async def create_destination_agent() -> Any:
         discovery_tools = await discovery.list_tools()
         conditions_tools = await conditions.list_tools()
         tools = _select_expected_tools([*discovery_tools, *conditions_tools])
-        agent = create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)
+        agent = create_agent(
+            model,
+            tools=tools,
+            system_prompt=SYSTEM_PROMPT,
+            response_format=DestinationResponse,
+        )
 
     return agent
