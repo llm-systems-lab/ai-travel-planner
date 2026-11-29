@@ -64,6 +64,7 @@ async def test_search_flights_calls_client() -> None:
         arrival_id="LHR",
         outbound_date="2026-12-15",
         return_date="2026-12-20",
+        type=2,
     )
 
 
@@ -85,6 +86,7 @@ async def test_search_flights_omits_return_date() -> None:
         arrival_id="LHR",
         outbound_date="2026-12-15",
         return_date=None,
+        type=2,
     )
 
 
