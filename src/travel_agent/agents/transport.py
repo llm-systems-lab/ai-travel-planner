@@ -2,17 +2,13 @@
 
 The agent reuses the existing Travel Search MCP Server (``search_flights`` and
 ``search_hotels``) through the installed LangChain MCP adapter
-(:class:`langchain.mcp.MCPAdapter`, built on FastMCP). ``langchain-mcp-adapters``
-is not used because it requires ``mcp<2`` and this project is on ``mcp 2.x``.
+(:class:`langchain.mcp.MCPAdapter`, built on FastMCP).
 """
 
 import os
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastmcp.client.transports import StdioTransport
 from langchain.agents import create_agent
 from langchain.mcp import MCPAdapter
 from langchain_core.tools import BaseTool
@@ -22,23 +18,24 @@ from travel_agent.config import Settings, get_settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-TRAVEL_SEARCH_TOOL_NAMES = ("search_flights", "search_hotels")
+EXPECTED_TOOL_NAMES = ("search_flights", "search_hotels")
 
 SYSTEM_PROMPT = (
-    "You are the Transport Agent for an AI travel planner. Your job is to "
-    "research flights and hotels for the traveller's request using only the "
-    "provided tools: `search_flights` and `search_hotels`.\n\n"
+    "You are the Transport Agent for an AI travel planner. You are responsible "
+    "exclusively for flights and hotels, using only the `search_flights` and "
+    "`search_hotels` tools.\n\n"
     "Rules:\n"
-    "- Always call the tools to obtain real search results before answering.\n"
-    "- Never invent prices, airlines, flight numbers, times, hotel names, "
-    "addresses, ratings, amenities or booking URLs. Report only what the tools "
-    "return.\n"
-    "- If a search returns no usable results or fails, say so clearly instead "
-    "of guessing.\n"
-    "- You never make, hold or confirm a booking; you only present options.\n"
-    "- Summarise the most relevant options grounded in the tool output (for "
-    "flights: airline, times, stops, duration and price; for hotels: name, "
-    "price and rating)."
+    "- Search flights using the exact origin, destination and dates in the "
+    "request; never silently substitute approximate dates.\n"
+    "- Search hotels using the exact destination and stay dates.\n"
+    "- Respect the passenger count and children's ages when the tool supports "
+    "them, and the requested currency and hotel preferences where supported.\n"
+    "- Never invent flight or hotel information, prices, ratings or booking "
+    "URLs; report only what the tools return.\n"
+    "- Clearly distinguish a search that was unavailable or failed from a "
+    "successful search that returned no offers.\n"
+    "- Never claim that a booking has been made; you only present options.\n"
+    "- Avoid unnecessary repeated searches for the same request."
 )
 
 
@@ -49,54 +46,65 @@ def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerative
     the agent is invoked.
     """
     resolved = settings or get_settings()
-    if not resolved.google_api_key:
+    api_key = resolved.gemini_api_key or resolved.google_api_key
+    if not api_key:
         raise ValueError(
-            "GOOGLE_API_KEY is not configured. Set it in the environment or `.env`."
+            "GEMINI_API_KEY is not configured. Set it in the environment or `.env`."
         )
     return ChatGoogleGenerativeAI(
         model=resolved.gemini_model,
-        google_api_key=resolved.google_api_key,
+        google_api_key=api_key,
     )
 
 
-def build_travel_search_transport() -> StdioTransport:
-    """Build the stdio transport that launches the Travel Search MCP server.
+def build_mcp_config() -> dict[str, Any]:
+    """Reuse the working MCPAdapter configuration for the Travel Search server.
 
-    The server runs from the project root so it can load ``.env``, and the src
+    The server runs from the project root via ``uv run --project`` and the src
     layout is added to ``PYTHONPATH`` so it can import ``travel_agent``.
     """
-    return StdioTransport(
-        command="uv",
-        args=[
-            "run",
-            "python",
-            "-m",
-            "travel_agent.mcp_servers.travel_search.server",
-        ],
-        cwd=str(PROJECT_ROOT),
-        env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
-    )
+    return {
+        "mcpServers": {
+            "travel-search": {
+                "command": "uv",
+                "args": [
+                    "run",
+                    "--project",
+                    str(PROJECT_ROOT),
+                    "python",
+                    "-m",
+                    "travel_agent.mcp_servers.travel_search.server",
+                ],
+                "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+            }
+        }
+    }
 
 
-async def load_transport_tools(adapter: MCPAdapter) -> list[BaseTool]:
-    """Load only the Travel Search tools from the MCP adapter."""
-    tools = await adapter.list_tools()
-    return [tool for tool in tools if tool.name in TRAVEL_SEARCH_TOOL_NAMES]
+def _select_expected_tools(tools: list[BaseTool]) -> list[BaseTool]:
+    """Return only the two expected tools, or raise if either is missing."""
+    available = {tool.name for tool in tools}
+    missing = [name for name in EXPECTED_TOOL_NAMES if name not in available]
+    if missing:
+        available_text = ", ".join(sorted(available)) or "none"
+        raise RuntimeError(
+            "Travel Search MCP server is missing expected tools: "
+            f"{', '.join(missing)} (available: {available_text})."
+        )
+    return [tool for tool in tools if tool.name in EXPECTED_TOOL_NAMES]
 
 
-@asynccontextmanager
-async def create_transport_agent(
-    settings: Settings | None = None,
-) -> AsyncGenerator[Any]:
+async def create_transport_agent() -> Any:
     """Create the Transport Agent with the Travel Search MCP tools loaded.
 
-    The MCP connection stays open for the lifetime of the context so a single
-    server subprocess is reused, and it is closed when the context exits.
+    The agent is built inside the ``MCPAdapter`` context and returned after the
+    context exits. The tools keep their MCP client and open a short-lived
+    session per invocation, so the agent stays callable afterwards.
     """
-    resolved = settings or get_settings()
-    model = build_gemini_model(resolved)
-    transport = build_travel_search_transport()
+    model = build_gemini_model()
 
-    async with MCPAdapter(transport) as adapter:
-        tools = await load_transport_tools(adapter)
-        yield create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)
+    async with MCPAdapter(build_mcp_config()) as adapter:
+        tools = _select_expected_tools(await adapter.list_tools())
+        agent = create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)
+
+    return agent
