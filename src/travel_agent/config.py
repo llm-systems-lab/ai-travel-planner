@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     google_api_key: str | None = None
 
+    # Gemini agent model
+    gemini_model: str = "gemini-3.5-flash-lite"
+
     # Travel data APIs
     serpapi_api_key: str | None = None
     geoapify_api_key: str | None = None
