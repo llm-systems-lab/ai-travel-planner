@@ -1,5 +1,4 @@
 import asyncio
-from datetime import date
 
 from travel_agent.agents.destination import create_destination_agent
 
