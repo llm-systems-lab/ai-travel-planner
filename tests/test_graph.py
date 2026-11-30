@@ -116,14 +116,60 @@ class RateLimitError(Exception):
 
 
 class FakeAgent:
-    def __init__(self, response: Any, *, invoke_error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        response: Any,
+        *,
+        invoke_error: Exception | None = None,
+        messages: list[Any] | None = None,
+    ) -> None:
         self._response = response
         self._invoke_error = invoke_error
+        self._messages = messages
 
     async def ainvoke(self, _input: Any) -> dict[str, Any]:
         if self._invoke_error is not None:
             raise self._invoke_error
-        return {"structured_response": self._response}
+        result: dict[str, Any] = {"structured_response": self._response}
+        if self._messages is not None:
+            result["messages"] = self._messages
+        return result
+
+
+def weather_tool_messages() -> list[Any]:
+    """A weather tool call/result covering the whole 2026-12-15..17 trip."""
+    payload = {
+        "latitude": 51.5074,
+        "longitude": -0.1278,
+        "timezone": "Europe/London",
+        "daily": {
+            "time": ["2026-12-15", "2026-12-16", "2026-12-17"],
+            "weather_code": [1, 2, 3],
+            "temperature_2m_max": [9.0, 8.5, 7.0],
+            "temperature_2m_min": [3.0, 2.5, 1.5],
+            "precipitation_probability_max": [20, 30, 10],
+            "precipitation_sum": [0.0, 0.4, 0.0],
+            "wind_speed_10m_max": [15.0, 12.0, 18.0],
+        },
+    }
+    return [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_weather_forecast",
+                    "args": {"latitude": 51.5074, "longitude": -0.1278},
+                    "id": "w1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(
+            content=[{"type": "text", "text": json.dumps(payload)}],
+            tool_call_id="w1",
+            name="get_weather_forecast",
+        ),
+    ]
 
 
 def install_agents(
@@ -141,14 +187,21 @@ def install_agents(
     """Patch the agent factories and notification with recording mocks."""
     recorded = calls if calls is not None else []
 
-    def factory(name: str, outcome: Any, response: Any, hook: Any, invoke_error: Any):
+    def factory(
+        name: str,
+        outcome: Any,
+        response: Any,
+        hook: Any,
+        invoke_error: Any,
+        messages: list[Any] | None = None,
+    ):
         async def _factory() -> Any:
             recorded.append(name)
             if hook is not None:
                 await hook()
             if isinstance(outcome, Exception):
                 raise outcome
-            return FakeAgent(response, invoke_error=invoke_error)
+            return FakeAgent(response, invoke_error=invoke_error, messages=messages)
 
         return _factory
 
@@ -161,7 +214,12 @@ def install_agents(
         nodes,
         "create_destination_agent",
         factory(
-            "destination", destination, destination_response(), on_destination, None
+            "destination",
+            destination,
+            destination_response(),
+            on_destination,
+            None,
+            messages=weather_tool_messages(),
         ),
     )
     monkeypatch.setattr(
@@ -3342,7 +3400,6 @@ def test_build_travel_plan_keeps_distinct_missing_notes() -> None:
     notes = plan.notes
     assert any("No flight options are available" in note for note in notes)
     assert any("No hotel options are available" in note for note in notes)
-    assert any("No weather forecast is available" in note for note in notes)
     assert any("No attractions or restaurants are available" in note for note in notes)
 
 
@@ -3354,3 +3411,60 @@ def test_mcp_server_params_use_no_sync() -> None:
         assert params.command == "uv"
         assert "--project" in params.args
         assert "--no-sync" in params.args
+
+
+@pytest.mark.asyncio
+async def test_weather_unavailable_still_plans_and_notifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = install_agents(monkeypatch)
+
+    async def no_weather_destination() -> Any:
+        return FakeAgent(destination_response(), messages=[])
+
+    monkeypatch.setattr(nodes, "create_destination_agent", no_weather_destination)
+
+    result = await invoke()
+
+    assert result["weather"] is None
+    assert result["final_plan"] is not None
+    assert result["status"] in {"completed", "planning"}
+    assert any(
+        "Weather forecast is not available yet" in note for note in result["notes"]
+    )
+    assert "notify" in calls
+
+
+@pytest.mark.asyncio
+async def test_destination_weather_failure_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_weather_forecast",
+                    "args": {},
+                    "id": "w1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(
+            content="provider down",
+            tool_call_id="w1",
+            name="get_weather_forecast",
+            status="error",
+        ),
+    ]
+
+    async def failing_weather_destination() -> Any:
+        return FakeAgent(destination_response(), messages=messages)
+
+    monkeypatch.setattr(nodes, "create_destination_agent", failing_weather_destination)
+
+    result = await nodes.destination_agent(create_initial_state(make_request()))
+
+    assert result["weather"] is None
+    assert any("could not be retrieved" in note for note in result["notes"])

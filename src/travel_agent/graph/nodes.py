@@ -46,6 +46,7 @@ from travel_agent.places import (
     place_status_note,
 )
 from travel_agent.schemas import (
+    DailyWeather,
     HotelOption,
     ItineraryActivity,
     ItineraryDay,
@@ -55,6 +56,11 @@ from travel_agent.schemas import (
     WeatherForecast,
 )
 from travel_agent.state import TravelState
+from travel_agent.weather import (
+    extract_weather,
+    weather_code_description,
+    weather_notes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -781,14 +787,20 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
     except Exception as exc:
         return {
             "errors": [f"Destination Agent failed: {exc}"],
-            "notes": ["Destination research failed; no places or weather available."],
+            "notes": [
+                "Destination research failed; no places or weather available.",
+                "Weather forecast is not available yet for the selected travel dates.",
+            ],
         }
 
     response = result.get("structured_response")
     if not isinstance(response, DestinationResponse):
         return {
             "errors": ["Destination Agent returned no structured result."],
-            "notes": ["Destination research produced no usable data."],
+            "notes": [
+                "Destination research produced no usable data.",
+                "Weather forecast is not available yet for the selected travel dates.",
+            ],
         }
 
     # Prefer places parsed deterministically from the Geoapify tool payloads.
@@ -803,14 +815,20 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
     else:
         places = []
 
+    # Weather is optional enrichment parsed deterministically from the
+    # Open-Meteo tool payloads; model-authored weather is never trusted.
+    weather_extraction = extract_weather(result.get("messages", []))
+    weather = weather_extraction.forecast
+
     notes = list(response.notes)
     status_note = place_status_note(extraction.status)
     if status_note is not None:
         notes.append(status_note)
+    notes.extend(weather_notes(weather_extraction, request))
 
     return {
         "places": places,
-        "weather": response.weather,
+        "weather": weather,
         "notes": notes,
     }
 
@@ -1399,8 +1417,6 @@ def _missing_data_notes(state: TravelState) -> list[str]:
         notes.append("No hotel options are available for this plan.")
     if not state.get("places"):
         notes.append("No attractions or restaurants are available for this plan.")
-    if state.get("weather") is None:
-        notes.append("No weather forecast is available for this plan.")
     if not state.get("itinerary"):
         notes.append("No day-by-day itinerary could be generated.")
     return notes
@@ -1769,6 +1785,45 @@ def _hotel_line(hotel: HotelOption) -> str:
     return f"- {name} ({price})"
 
 
+def _trip_weather_days(plan: TravelPlan) -> list[DailyWeather]:
+    """Return forecast days that fall within the trip dates."""
+    weather = plan.weather
+    if weather is None:
+        return []
+    request = plan.request
+    return [
+        day
+        for day in weather.days
+        if request.departure_date <= day.date <= request.return_date
+    ]
+
+
+def _weather_line(day: DailyWeather) -> str:
+    """Render one forecast day using only the values that are present.
+
+    The WMO ``weather_code`` is translated to a description deterministically;
+    unknown or missing codes are omitted. Numeric fields are preserved.
+    """
+    parts: list[str] = []
+    description = weather_code_description(day.weather_code)
+    if description is not None:
+        parts.append(description)
+    if day.temperature_min is not None and day.temperature_max is not None:
+        parts.append(f"{day.temperature_min:.0f} to {day.temperature_max:.0f} °C")
+    elif day.temperature_max is not None:
+        parts.append(f"up to {day.temperature_max:.0f} °C")
+    elif day.temperature_min is not None:
+        parts.append(f"down to {day.temperature_min:.0f} °C")
+    if day.precipitation_probability is not None:
+        parts.append(f"{day.precipitation_probability:.0f}% precipitation")
+    if day.precipitation_sum is not None:
+        parts.append(f"{day.precipitation_sum:.1f} mm")
+    if day.wind_speed_max is not None:
+        parts.append(f"wind {day.wind_speed_max:.0f} km/h")
+    detail = ", ".join(parts)
+    return f"- {day.date}: {detail}" if detail else f"- {day.date}"
+
+
 def _format_plan(plan: TravelPlan) -> str:
     request = plan.request
     lines = [
@@ -1792,6 +1847,11 @@ def _format_plan(plan: TravelPlan) -> str:
     if plan.hotel_options:
         lines.append("Hotels:")
         lines.extend(_hotel_line(hotel) for hotel in plan.hotel_options)
+
+    weather_days = _trip_weather_days(plan)
+    if weather_days:
+        lines.append("Weather:")
+        lines.extend(_weather_line(day) for day in weather_days)
 
     if plan.itinerary:
         lines.append("Itinerary:")
