@@ -5,12 +5,14 @@ See the official documentation:
 - https://apidocs.geoapify.com/docs/places/
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
 
 from travel_agent.config import Settings, get_settings
 from travel_agent.http_logging import request_with_logging, sanitize_text
+from travel_agent.integrations.geoapify.categories import SUPPORTED_CATEGORIES
 
 GEOAPIFY_BASE_URL = "https://api.geoapify.com"
 GEOCODE_PATH = "/v1/geocode/search"
@@ -20,6 +22,34 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 
 class GeoapifyError(RuntimeError):
     """Raised when a Geoapify request cannot be completed."""
+
+
+def _normalize_categories(categories: str | Sequence[str]) -> list[str]:
+    """Split a category string or sequence into a clean list of categories."""
+    if isinstance(categories, str):
+        items = categories.split(",")
+    else:
+        items = list(categories)
+    return [item.strip() for item in items if item.strip()]
+
+
+def _validate_categories(categories: str | Sequence[str]) -> list[str]:
+    """Return the requested categories, rejecting any the app does not support.
+
+    Validation happens before any HTTP request, so an unsupported (for example
+    LLM-invented) category never reaches Geoapify.
+    """
+    requested = _normalize_categories(categories)
+    if not requested:
+        raise GeoapifyError("No Geoapify categories were provided.")
+    unsupported = [item for item in requested if item not in SUPPORTED_CATEGORIES]
+    if unsupported:
+        supported = ", ".join(sorted(SUPPORTED_CATEGORIES))
+        raise GeoapifyError(
+            f"Unsupported Geoapify categories: {', '.join(unsupported)}. "
+            f"Supported categories: {supported}."
+        )
+    return requested
 
 
 class GeoapifyClient:
@@ -118,21 +148,22 @@ class GeoapifyClient:
         self,
         latitude: float,
         longitude: float,
-        categories: str | list[str],
+        categories: str | Sequence[str],
         radius: int,
     ) -> dict[str, Any]:
         """Search for places near coordinates using the Geoapify Places API.
 
-        ``categories`` may be a single category or a list of categories, which
-        are joined into a comma-separated string. ``radius`` is in meters and
-        is applied as a circular filter around the given coordinates.
+        ``categories`` may be a single category or a sequence of categories,
+        which are joined into a comma-separated string. Only categories in the
+        application allowlist are accepted; unsupported categories raise
+        :class:`GeoapifyError` before any request is made. ``radius`` is in
+        meters and is applied as a circular filter around the given coordinates.
         """
-        if isinstance(categories, list):
-            categories = ",".join(categories)
+        resolved = _validate_categories(categories)
         return await self._get(
             PLACES_PATH,
             {
-                "categories": categories,
+                "categories": ",".join(resolved),
                 "filter": f"circle:{longitude},{latitude},{radius}",
             },
         )

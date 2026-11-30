@@ -2,9 +2,10 @@
 
 Pure-Python checks applied to the LLM's structured output. ``validate_itinerary``
 keeps activities but reports correctable issues (missing/malformed times,
-overlaps, flight-time violations) so the bounded correction loop can repair
-them; ``finalize_itinerary`` drops anything still invalid afterwards. No API or
-LLM calls.
+overlaps, flight-time violations, restaurant meal scheduling, conservative
+arrival/departure days when flight times are unknown) so the bounded correction
+loop can repair them; ``finalize_itinerary`` drops anything still invalid
+afterwards. No API or LLM calls.
 """
 
 from datetime import date, time
@@ -34,10 +35,67 @@ _ACCOMMODATION_WORDS = (
 ARRIVAL_BUFFER_MINUTES = 90
 DEPARTURE_BUFFER_MINUTES = 180
 
+# When the arrival time is unknown we cannot assume a morning arrival, so the
+# single activity allowed on the arrival day must start in the afternoon.
+UNKNOWN_ARRIVAL_EARLIEST_MINUTES = 14 * 60
+
+# Soft scheduling diagnostic: a gap larger than the pace-dependent limit between
+# two consecutive non-meal activities is reported so the correction loop can
+# retime them. It never drops an activity in finalization, and meal stops/breaks
+# are excluded because idle time around meals is expected.
+_MAX_GAP_MINUTES_BY_PACE = {"relaxed": 240, "moderate": 180, "packed": 150}
+_DEFAULT_MAX_GAP_MINUTES = 180
+
+# Default meal windows (minutes since midnight). These are scheduling guidance
+# for restaurants, not opening hours — a restaurant is never assumed to be open.
+_MEAL_WINDOWS = {
+    "breakfast": (7 * 60, 10 * 60),
+    "lunch": (12 * 60, 15 * 60),
+    "dinner": (18 * 60, 21 * 60),
+}
+
 
 def _is_accommodation(activity: ItineraryActivity) -> bool:
     text = f"{activity.name} {activity.category}".lower()
     return any(word in text for word in _ACCOMMODATION_WORDS)
+
+
+def _is_restaurant(activity: ItineraryActivity) -> bool:
+    """Return True when the activity is a meal venue (any ``catering`` category)."""
+    return activity.category.lower().startswith("catering")
+
+
+def _meal_invalid_reason(
+    activity: ItineraryActivity, used_meals: set[str]
+) -> str | None:
+    """Return why a restaurant's meal scheduling is invalid, or ``None``.
+
+    Restaurants are meal stops: each must declare a meal period, a day may
+    contain at most one restaurant per meal period, and the meal should fall in
+    its default window. Windows are scheduling guidance, not opening hours, so
+    the message never claims a restaurant is open or closed. Non-restaurant
+    activities are unaffected.
+    """
+    if not _is_restaurant(activity):
+        return None
+    if activity.meal_period is None:
+        return "is a restaurant without a meal period (breakfast, lunch or dinner)"
+    if activity.meal_period in used_meals:
+        return (
+            f"duplicates the {activity.meal_period} meal already scheduled on this day"
+        )
+    window = _MEAL_WINDOWS.get(activity.meal_period)
+    start = _start_minutes(activity)
+    if (
+        window is not None
+        and start is not None
+        and not (window[0] <= start < window[1])
+    ):
+        return (
+            f"is a {activity.meal_period} restaurant scheduled outside its window "
+            f"({_format_minutes(window[0])}-{_format_minutes(window[1])})"
+        )
+    return None
 
 
 def _parse_time(value: str | None) -> time | None:
@@ -115,11 +173,16 @@ def _invalid_reason(
     arrival: int | None,
     departure: int | None,
     previous_end: int | None,
+    previous_name: str | None = None,
 ) -> str | None:
     """Return why the activity is invalid, or ``None`` when it is valid.
 
     Times are compared as unbounded minutes since midnight so that buffers and
-    travel time crossing midnight are handled correctly.
+    travel time crossing midnight are handled correctly. An activity's
+    ``travel_duration_minutes`` describes the travel needed to reach it from the
+    previous activity, so it is added to the previous end when checking for an
+    overlap; when the overlap is caused by that transfer, the conflicting
+    activity is named in the message.
     """
     start = _start_minutes(activity)
     end = _end_minutes(activity)
@@ -127,7 +190,15 @@ def _invalid_reason(
         return "has no valid start and end time"
     if end <= start:
         return "ends before it starts"
-    if previous_end is not None and start < previous_end:
+    travel = activity.travel_duration_minutes or 0
+    if previous_end is not None and start < previous_end + travel:
+        if previous_name is not None and travel > 0 and start >= previous_end:
+            return (
+                f"overlaps because it needs {travel} min to walk from "
+                f"'{previous_name}' before it starts"
+            )
+        if previous_name is not None:
+            return f"overlaps the previous activity '{previous_name}'"
         return "overlaps the previous activity"
     if day == request.departure_date and arrival is not None:
         earliest = arrival + ARRIVAL_BUFFER_MINUTES
@@ -142,19 +213,102 @@ def _invalid_reason(
     return None
 
 
-def _flight_notes(flights: list[FlightOption], request: TravelRequest) -> list[str]:
-    """Note when flight timestamps are missing for the arrival/departure days."""
-    notes: list[str] = []
-    arrival_time, departure_time = _flight_constraints(flights, request)
-    if flights and arrival_time is None:
-        notes.append(
-            "No outbound arrival time is known; arrival-day scheduling may need "
-            "adjustment once flight times are available."
+def _conservative_time_reason(
+    activity: ItineraryActivity,
+    day: date,
+    request: TravelRequest,
+    start: int | None,
+    arrival_known: bool,
+    departure_known: bool,
+    position: int,
+) -> str | None:
+    """Return a conservative arrival/departure issue for unknown flight times.
+
+    When a relevant flight time is unknown we cannot assume a morning arrival
+    or a late departure: the arrival day allows at most one activity that starts
+    later in the day, and the departure day is kept free. Known times are
+    handled by :func:`_invalid_reason` via the arrival/departure buffers instead.
+    """
+    if day == request.return_date and not departure_known:
+        return (
+            "is scheduled on the return day, which is kept free because the "
+            "departure time is unknown"
         )
-    if flights and departure_time is None:
+    if day == request.departure_date and not arrival_known:
+        if position > 0:
+            return (
+                "is an extra activity; the arrival day allows at most one "
+                "activity when the arrival time is unknown"
+            )
+        if start is not None and start < UNKNOWN_ARRIVAL_EARLIEST_MINUTES:
+            return (
+                "starts before "
+                f"{_format_minutes(UNKNOWN_ARRIVAL_EARLIEST_MINUTES)}; the "
+                "arrival day allows only a later activity when the arrival time "
+                "is unknown"
+            )
+    return None
+
+
+def _max_gap_minutes(request: TravelRequest) -> int:
+    return _MAX_GAP_MINUTES_BY_PACE.get(request.travel_pace, _DEFAULT_MAX_GAP_MINUTES)
+
+
+def _gap_warning(
+    previous: ItineraryActivity | None,
+    activity: ItineraryActivity,
+    max_gap: int,
+) -> str | None:
+    """Return a soft warning when a large unexplained gap precedes ``activity``.
+
+    The gap is the time between the previous activity's end and this activity's
+    start, minus the walking travel time needed to reach it. Gaps adjacent to a
+    meal stop are treated as meal/rest time and never flagged; neither the first
+    activity of a day nor activities without valid times are checked.
+    """
+    if previous is None:
+        return None
+    if _is_restaurant(previous) or _is_restaurant(activity):
+        return None
+    previous_end = _end_minutes(previous)
+    start = _start_minutes(activity)
+    if previous_end is None or start is None:
+        return None
+    travel = activity.travel_duration_minutes or 0
+    gap = start - previous_end - travel
+    if gap > max_gap:
+        return f"leaves a {gap}-minute gap after the previous activity"
+    return None
+
+
+def _flight_notes(flights: list[FlightOption], request: TravelRequest) -> list[str]:
+    """Note when flight information is unavailable for the arrival/departure days.
+
+    Three states are distinguished: no flight options at all, options present
+    but the relevant timestamp missing, and a known timestamp (which yields no
+    note here and is enforced via the arrival/departure buffers).
+    """
+    notes: list[str] = []
+    if not flights:
         notes.append(
-            "No return departure time is known; departure-day scheduling may "
-            "need adjustment once flight times are available."
+            "No flight options were found; the arrival and departure times are "
+            "unknown, so the arrival and departure days are planned "
+            "conservatively (a single later activity on the arrival day and a "
+            "free departure day)."
+        )
+        return notes
+
+    arrival_time, departure_time = _flight_constraints(flights, request)
+    if arrival_time is None:
+        notes.append(
+            "Flight options exist but no outbound arrival time is known; the "
+            "arrival day is planned conservatively with at most one later "
+            "activity."
+        )
+    if departure_time is None:
+        notes.append(
+            "Flight options exist but no return departure time is known; the "
+            "return day is kept free of activities."
         )
     return notes
 
@@ -171,9 +325,11 @@ def validate_itinerary(
     allowed = set(trip_dates)
     resolved_flights = flights or []
     arrival_time, departure_time = _flight_constraints(resolved_flights, request)
+    arrival_known = arrival_time is not None
+    departure_known = departure_time is not None
     notes.extend(_flight_notes(resolved_flights, request))
-    arrival = _minutes(arrival_time) if arrival_time is not None else None
-    departure = _minutes(departure_time) if departure_time is not None else None
+    arrival = _minutes(arrival_time) if arrival_known else None
+    departure = _minutes(departure_time) if departure_known else None
 
     by_date: dict[date, ItineraryDay] = {}
     for day in days:
@@ -183,6 +339,7 @@ def validate_itinerary(
         by_date[day.date] = day
 
     result: list[ItineraryDay] = []
+    max_gap = _max_gap_minutes(request)
     for trip_date in trip_dates:
         planned = by_date.get(trip_date)
         if planned is None:
@@ -192,6 +349,9 @@ def validate_itinerary(
 
         activities: list[ItineraryActivity] = []
         previous_end: int | None = None
+        previous_activity: ItineraryActivity | None = None
+        used_meals: set[str] = set()
+        position = 0
         for activity in planned.activities:
             if _is_accommodation(activity):
                 notes.append(
@@ -200,16 +360,43 @@ def validate_itinerary(
                 continue
 
             reason = _invalid_reason(
-                activity, trip_date, request, arrival, departure, previous_end
+                activity,
+                trip_date,
+                request,
+                arrival,
+                departure,
+                previous_end,
+                previous_activity.name if previous_activity is not None else None,
             )
+            if reason is None:
+                reason = _meal_invalid_reason(activity, used_meals)
+            if reason is None:
+                reason = _conservative_time_reason(
+                    activity,
+                    trip_date,
+                    request,
+                    _start_minutes(activity),
+                    arrival_known,
+                    departure_known,
+                    position,
+                )
+            position += 1
             if reason is not None:
                 issues.append(f"Activity '{activity.name}' on {trip_date} {reason}.")
                 activities.append(activity)
                 continue
 
+            # Soft scheduling warning: reported for correction, never dropped.
+            gap = _gap_warning(previous_activity, activity, max_gap)
+            if gap is not None:
+                issues.append(f"Activity '{activity.name}' on {trip_date} {gap}.")
+
             activities.append(activity)
             end = _end_minutes(activity) or 0
-            previous_end = end + (activity.travel_duration_minutes or 0)
+            previous_end = end
+            previous_activity = activity
+            if _is_restaurant(activity) and activity.meal_period is not None:
+                used_meals.add(activity.meal_period)
 
         result.append(
             ItineraryDay(date=planned.date, title=planned.title, activities=activities)
@@ -232,12 +419,17 @@ def finalize_itinerary(
     notes: list[str] = []
     result: list[ItineraryDay] = []
     arrival_time, departure_time = _flight_constraints(flights or [], request)
-    arrival = _minutes(arrival_time) if arrival_time is not None else None
-    departure = _minutes(departure_time) if departure_time is not None else None
+    arrival_known = arrival_time is not None
+    departure_known = departure_time is not None
+    arrival = _minutes(arrival_time) if arrival_known else None
+    departure = _minutes(departure_time) if departure_known else None
 
     for day in days:
         activities: list[ItineraryActivity] = []
         previous_end: int | None = None
+        previous_activity: ItineraryActivity | None = None
+        used_meals: set[str] = set()
+        position = 0
         for activity in day.activities:
             if _is_accommodation(activity):
                 notes.append(
@@ -246,8 +438,27 @@ def finalize_itinerary(
                 continue
 
             reason = _invalid_reason(
-                activity, day.date, request, arrival, departure, previous_end
+                activity,
+                day.date,
+                request,
+                arrival,
+                departure,
+                previous_end,
+                previous_activity.name if previous_activity is not None else None,
             )
+            if reason is None:
+                reason = _meal_invalid_reason(activity, used_meals)
+            if reason is None:
+                reason = _conservative_time_reason(
+                    activity,
+                    day.date,
+                    request,
+                    _start_minutes(activity),
+                    arrival_known,
+                    departure_known,
+                    position,
+                )
+            position += 1
             if reason is not None:
                 notes.append(
                     f"Excluded activity '{activity.name}' on {day.date}: {reason}."
@@ -256,7 +467,10 @@ def finalize_itinerary(
 
             activities.append(activity)
             end = _end_minutes(activity) or 0
-            previous_end = end + (activity.travel_duration_minutes or 0)
+            previous_end = end
+            previous_activity = activity
+            if _is_restaurant(activity) and activity.meal_period is not None:
+                used_meals.add(activity.meal_period)
 
         result.append(
             ItineraryDay(date=day.date, title=day.title, activities=activities)

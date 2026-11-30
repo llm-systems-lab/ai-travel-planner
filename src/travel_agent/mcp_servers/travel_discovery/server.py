@@ -14,10 +14,12 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from travel_agent.integrations.geoapify import GeoapifyClient, GeoapifyError
-
-ATTRACTION_CATEGORIES = "tourism.attraction"
-RESTAURANT_CATEGORIES = "catering.restaurant"
+from travel_agent.integrations.geoapify import (
+    ATTRACTION_CATEGORIES,
+    RESTAURANT_CATEGORIES,
+    GeoapifyClient,
+    GeoapifyError,
+)
 
 
 @asynccontextmanager
@@ -101,9 +103,10 @@ async def search_places(
 ) -> dict[str, Any]:
     """Search for places near coordinates by Geoapify category.
 
-    ``categories`` is a single Geoapify category or a list of categories (for
-    example ``"catering.restaurant"``) and ``radius`` is in meters. Returns the
-    raw Geoapify Places response.
+    ``categories`` is a single Geoapify category or a list of categories and
+    ``radius`` is in meters. Only categories in the application allowlist are
+    accepted; unsupported categories are rejected before any request is made.
+    Returns the raw Geoapify Places response.
     """
     client = _client(ctx)
     try:

@@ -18,6 +18,7 @@ from travel_agent.agents.destination import (
     create_destination_agent,
 )
 from travel_agent.config import Settings
+from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -111,6 +112,16 @@ def test_expected_tool_names() -> None:
         "search_places",
         "get_weather_forecast",
     }
+
+
+def test_system_prompt_uses_museum_category() -> None:
+    assert MUSEUM_CATEGORY in SYSTEM_PROMPT
+
+
+def test_system_prompt_lists_supported_categories_and_forbids_invention() -> None:
+    for category in SUPPORTED_CATEGORIES:
+        assert category in SYSTEM_PROMPT
+    assert "never invent" in SYSTEM_PROMPT.lower()
 
 
 @pytest.mark.asyncio

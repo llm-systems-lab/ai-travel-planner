@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 TravelPace = Literal["relaxed", "moderate", "packed"]
+MealPeriod = Literal["breakfast", "lunch", "dinner"]
 CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
@@ -112,7 +113,12 @@ class HotelOption(BaseModel):
 
 
 class Place(BaseModel):
-    """A normalized attraction or restaurant."""
+    """A normalized attraction or restaurant.
+
+    ``category`` is the canonical category chosen from the categories Geoapify
+    actually returned, and ``source_categories`` preserves that original list
+    (when one was available) so the raw categorization is never lost.
+    """
 
     name: str
     category: str
@@ -123,6 +129,7 @@ class Place(BaseModel):
     rating: Rating | None = None
     website: str | None = None
     estimated_visit_duration_minutes: int | None = Field(default=None, ge=0)
+    source_categories: list[str] | None = None
 
 
 class DailyWeather(BaseModel):
@@ -154,6 +161,7 @@ class ItineraryActivity(BaseModel):
     end_time: str | None = None
     name: str
     category: str
+    meal_period: MealPeriod | None = None
     description: str | None = None
     location: str | None = None
     latitude: Latitude | None = None

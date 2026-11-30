@@ -1,29 +1,20 @@
 """Itinerary Agent: turns research results into a day-by-day itinerary.
 
-The agent reuses the existing Travel Geography MCP Server (``get_directions``
-and ``get_distance_matrix``) through the installed LangChain MCP adapter
-(:class:`langchain.mcp.MCPAdapter`, built on FastMCP) to evaluate travel
-distances and routes between planned activities.
+The agent plans real activities and their times only. Travel distances and
+durations are calculated deterministically by the application layer, which
+routes the itinerary activities through the Travel Geography MCP server (see
+``travel_agent.graph.nodes._apply_routes``). The agent therefore has no routing
+tools and must not create transit entries as activities.
 """
 
-import os
-from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.mcp import MCPAdapter
-from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
 from travel_agent.schemas import ItineraryDay
-
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
-TRAVEL_GEOGRAPHY_SERVER = "travel-geography"
-
-EXPECTED_TOOL_NAMES = ("get_directions", "get_distance_matrix")
 
 
 class ItineraryResponse(BaseModel):
@@ -37,34 +28,65 @@ SYSTEM_PROMPT = (
     "You are the Itinerary Agent for an AI travel planner. You receive "
     "structured research about a trip (the travel request, flight options, "
     "hotel options, attractions and restaurants, and the weather forecast) and "
-    "turn it into a practical day-by-day itinerary using only the "
-    "`get_distance_matrix` and `get_directions` tools.\n\n"
+    "turn it into a practical day-by-day itinerary.\n\n"
     "Planning rules:\n"
     "- Create exactly one itinerary day for every day of the trip, from the "
     "departure date through the return date, inclusive.\n"
+    "- Use only the researched places provided as activities; never invent a "
+    "place or add a location that was not part of the research.\n"
+    "- Never create standalone transit activities such as 'Walk to X', "
+    "'Taxi to X' or 'Travel to X'. Travel between activities is not an "
+    "activity; the application records it separately on the arriving "
+    "activity's `travel_distance_km` and `travel_duration_minutes`.\n"
+    "- Do not calculate travel distances or durations and do not call any "
+    "routing tools; the application fills `travel_distance_km` and "
+    "`travel_duration_minutes` afterwards. Leave those fields unset.\n"
     "- Hotels are accommodation, not activities: never add a hotel, hostel or "
     "check-in/check-out as an itinerary activity.\n"
     "- Distribute activities across the available days and avoid scheduling "
     "the same place more than once.\n"
-    "- Consider arrival and departure times when they are available, and do "
-    "not schedule activities before arrival or after departure; keep the "
-    "arrival and departure days light.\n"
+    "- Arrival and departure times may be unknown. When a time is unknown, plan "
+    "that day conservatively: the arrival day allows at most one light activity "
+    "later in the day, and the departure day is kept free of sightseeing and "
+    "restaurant activities.\n"
+    "- When actual flight times are provided, do not schedule activities before "
+    "the arrival time (plus a buffer) or after the departure time (minus a "
+    "buffer); keep arrival and departure days light.\n"
+    "- Never invent flight times, arrival or departure times, or airport "
+    "transfer times.\n"
     "- Use the traveller's `interests` as the primary selection criterion and "
     "prefer places that match them over minor or unrelated attractions.\n"
-    "- Respect `travel_pace`: relaxed means fewer activities and more free "
-    "time, moderate is balanced, fast allows more activities while staying "
-    "physically and geographically realistic.\n"
-    "- Group geographically close places into the same day.\n"
-    "- Use `get_distance_matrix` to evaluate distances and travel durations "
-    "between locations whenever enough coordinates are available, and "
-    "`get_directions` when detailed route information is needed. Calculate "
-    "routes for consecutive activities only. All travel times and distances "
-    "must come from these tools.\n"
+    "- Respect `travel_pace`: relaxed means fewer activities, longer visits at "
+    "each stop and more free time; moderate balances sightseeing and breaks; "
+    "packed fits more activities while staying physically and geographically "
+    "realistic and never rushing.\n"
+    "- Spread the researched places across all usable trip days: do not "
+    "concentrate most activities on one day or leave a full day empty when "
+    "relevant places are available. Using fewer places is fine; overloading one "
+    "day is not.\n"
+    "- Group geographically close places on the same day and order them to "
+    "avoid unnecessary backtracking.\n"
+    "- Leave realistic time between activities for meals, rest and travel.\n"
+    "- Preserve the coordinates (`latitude` and `longitude`) provided for each "
+    "researched place when you include it as an activity; never invent "
+    "coordinates.\n"
     "- Consider the weather forecast when scheduling outdoor activities.\n"
-    "- Include meal breaks and reasonable free time.\n"
+    "- Treat restaurants as meal destinations, not sightseeing activities: a "
+    "restaurant is a meal stop, never used to fill free time.\n"
+    "- Assign every restaurant activity a `meal_period` of `breakfast`, "
+    "`lunch` or `dinner`, and schedule at most one restaurant for each meal "
+    "period on a day.\n"
+    "- Schedule restaurants near their meal windows: breakfast 07:00-10:00, "
+    "lunch 12:00-15:00, dinner 18:00-21:00. These are scheduling guidance, not "
+    "opening hours, so never claim a restaurant is open. Allow the walking "
+    "travel time before a meal, group restaurants with nearby activities and do "
+    "not force every meal into every day.\n"
+    "- Do not add a restaurant merely to fill the itinerary, and never invent "
+    "a restaurant activity.\n"
+    "- Include reasonable free time between activities.\n"
     "- Never invent opening hours, prices, coordinates, travel times or any "
-    "other factual information; use only values present in the provided data "
-    "or returned by the tools.\n"
+    "other factual information; use only values present in the provided "
+    "data.\n"
     "- If research is insufficient for a day, explain that in the notes "
     "instead of inventing activities.\n"
     "- Clearly state missing information and any planning assumptions in the "
@@ -73,8 +95,14 @@ SYSTEM_PROMPT = (
     "- Return the itinerary as a list of days, each with a date, a short "
     "title, and a list of activities.\n"
     "- For each activity provide the place name, its category, a suggested "
-    "time or time range, the address, the estimated duration when known, any "
-    "travel information from the geography tools, and relevant notes.\n"
+    "time or time range, the address, the estimated duration when known, and "
+    "relevant notes.\n"
+    "- Set `duration_minutes` for each activity: use the place's "
+    "`estimated_visit_duration_minutes` when it is provided, otherwise give a "
+    "realistic estimate based on the activity type. Never invent opening hours "
+    "or claim that a place is open.\n"
+    "- For a restaurant activity, set `meal_period` to `breakfast`, `lunch` or "
+    "`dinner`.\n"
     "- Give every activity an explicit start time in `time` and an end time in "
     "`end_time`, both in `HH:MM`; `end_time` must be later than `time` and "
     "activities on the same day must not overlap.\n"
@@ -101,60 +129,18 @@ def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerative
     )
 
 
-def build_geography_mcp_config() -> dict[str, Any]:
-    """Build the MCPAdapter config for the Travel Geography server.
-
-    The server runs from the project root via ``uv run --project`` and the src
-    layout is added to ``PYTHONPATH`` so it can import ``travel_agent``.
-    """
-    return {
-        "mcpServers": {
-            TRAVEL_GEOGRAPHY_SERVER: {
-                "command": "uv",
-                "args": [
-                    "run",
-                    "--project",
-                    str(PROJECT_ROOT),
-                    "python",
-                    "-m",
-                    "travel_agent.mcp_servers.travel_geography.server",
-                ],
-                "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
-            }
-        }
-    }
-
-
-def _select_expected_tools(tools: list[BaseTool]) -> list[BaseTool]:
-    """Return only the expected geography tools, or raise if any is missing."""
-    available = {tool.name for tool in tools}
-    missing = [name for name in EXPECTED_TOOL_NAMES if name not in available]
-    if missing:
-        available_text = ", ".join(sorted(available)) or "none"
-        raise RuntimeError(
-            "Travel Geography MCP server is missing expected tools: "
-            f"{', '.join(missing)} (available: {available_text})."
-        )
-    return [tool for tool in tools if tool.name in EXPECTED_TOOL_NAMES]
-
-
 async def create_itinerary_agent() -> Any:
-    """Create the Itinerary Agent with the Travel Geography tools loaded.
+    """Create the Itinerary Agent.
 
-    The agent is built inside the ``MCPAdapter`` context and returned after the
-    context exits. The tools keep their MCP client and open a short-lived
-    session per invocation, so the agent stays callable afterwards. The agent
-    returns structured output matching :class:`ItineraryResponse`.
+    The agent has no routing tools: travel distances and durations are computed
+    deterministically by the application layer, so the agent only plans
+    activities and their times. It returns structured output matching
+    :class:`ItineraryResponse`.
     """
     model = build_gemini_model()
-
-    async with MCPAdapter(build_geography_mcp_config()) as adapter:
-        tools = _select_expected_tools(await adapter.list_tools())
-        agent = create_agent(
-            model,
-            tools=tools,
-            system_prompt=SYSTEM_PROMPT,
-            response_format=ItineraryResponse,
-        )
-
-    return agent
+    return create_agent(
+        model,
+        tools=[],
+        system_prompt=SYSTEM_PROMPT,
+        response_format=ItineraryResponse,
+    )

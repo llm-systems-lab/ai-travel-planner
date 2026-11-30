@@ -17,6 +17,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
 from travel_agent.schemas import Place, WeatherForecast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -30,6 +31,10 @@ EXPECTED_TOOL_NAMES = (
     "search_restaurants",
     "search_places",
     "get_weather_forecast",
+)
+
+_SUPPORTED_CATEGORIES_TEXT = ", ".join(
+    f"`{category}`" for category in sorted(SUPPORTED_CATEGORIES)
 )
 
 
@@ -57,8 +62,17 @@ SYSTEM_PROMPT = (
     "- For local food, prioritise relevant restaurants and local cuisine.\n"
     "- Avoid filling the results with minor sculptures, memorials and generic "
     "artworks; prefer a diverse, useful set of places over many weak matches.\n"
+    "- Seek a balanced set of places that reflects the traveller's interests, "
+    "including relevant historical and architectural landmarks rather than only "
+    "museums.\n"
+    "- Return restaurants only when local food is among the interests or "
+    "restaurants are otherwise appropriate to the request.\n"
     "- Research attractions with `search_attractions` and restaurants with "
     "`search_restaurants`; use `search_places` for other place categories.\n"
+    f"- Use only these supported Geoapify categories: {_SUPPORTED_CATEGORIES_TEXT}. "
+    "Never invent or guess Geoapify category identifiers.\n"
+    f"- When searching for museums, use the `{MUSEUM_CATEGORY}` category with "
+    "`search_places`.\n"
     "- Retrieve the weather forecast for the destination with "
     "`get_weather_forecast` for the requested dates.\n"
     "- Use the exact destination and dates from the request; never silently "

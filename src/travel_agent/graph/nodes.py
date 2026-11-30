@@ -10,8 +10,11 @@ import asyncio
 import html
 import json
 import logging
+import math
 import os
 import re
+from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -26,8 +29,22 @@ from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_ag
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
 from travel_agent.hotels import hotels_from_tool_messages
 from travel_agent.hotels import rank_hotels as _rank_hotels
-from travel_agent.itinerary import finalize_itinerary, validate_itinerary
+from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, RESTAURANT_CATEGORIES
+from travel_agent.itinerary import (
+    _end_minutes,
+    _start_minutes,
+    finalize_itinerary,
+    validate_itinerary,
+)
 from travel_agent.mcp_client import MCPClient
+from travel_agent.places import (
+    STATUS_VALID,
+    allows_llm_fallback,
+    extract_places,
+    merge_places,
+    normalize_name,
+    place_status_note,
+)
 from travel_agent.schemas import (
     HotelOption,
     ItineraryActivity,
@@ -64,14 +81,44 @@ def _transport_prompt(request: TravelRequest) -> str:
     )
 
 
+_RESTAURANT_INTERESTS = frozenset(
+    {
+        "food",
+        "local food",
+        "cuisine",
+        "dining",
+        "restaurant",
+        "restaurants",
+        "eat",
+        "eating",
+    }
+)
+
+
 def _destination_prompt(request: TravelRequest) -> str:
     interests = ", ".join(request.interests) if request.interests else "none specified"
+    food_requested = any(
+        term.strip().lower() in _RESTAURANT_INTERESTS
+        for term in request.interests
+        if term.strip()
+    )
+    restaurant_guidance = (
+        "Include restaurants that reflect local food. "
+        if food_requested
+        else "Include restaurants only if they suit the request. "
+    )
     return (
         "Research the destination for this trip.\n\n"
         f"Travel request:\n{request.model_dump_json(indent=2)}\n\n"
-        f"The traveller's interests are: {interests}. Use them to decide which "
-        "attractions, museums, historic buildings, landmarks and restaurants to "
-        "search for, and to select the most relevant places.\n\n"
+        f"The traveller's interests are: {interests}. Seek a balanced selection "
+        "that reflects them: include relevant historical and architectural "
+        "landmarks, not only museums. Avoid returning many near-duplicate "
+        "memorials, sculptures or generic attractions, and prefer meaningful "
+        "places over generic points of interest. "
+        f"{restaurant_guidance}"
+        "Use the interests to decide which attractions, museums, historic "
+        "buildings, landmarks and restaurants to search for, and to select the "
+        "most relevant places.\n\n"
         "Resolve the destination coordinates, then find attractions and "
         "restaurants and retrieve the weather forecast for the travel dates. "
         "Use only the available tools and report only what they return."
@@ -106,16 +153,24 @@ def _hotel_summary(hotel: HotelOption) -> dict[str, Any]:
     }
 
 
-def _place_summary(place: Place) -> dict[str, Any]:
-    """Return only the place fields useful for itinerary planning."""
-    return {
+def _place_summary(place: Place, cluster: int | None = None) -> dict[str, Any]:
+    """Return only the place fields useful for itinerary planning.
+
+    ``cluster`` is an optional, non-persistent area identifier so the model can
+    group nearby activities into the same day.
+    """
+    summary: dict[str, Any] = {
         "name": place.name,
         "category": place.category,
         "latitude": place.latitude,
         "longitude": place.longitude,
         "description": place.description,
         "rating": place.rating,
+        "estimated_visit_duration_minutes": place.estimated_visit_duration_minutes,
     }
+    if cluster is not None:
+        summary["area"] = cluster
+    return summary
 
 
 def _weather_summary(
@@ -141,6 +196,8 @@ def _weather_summary(
 
 
 _ARTWORK_CATEGORY = "tourism.attraction.artwork"
+_ATTRACTION_CATEGORY = "tourism.attraction"
+_RESTAURANT_CATEGORY = RESTAURANT_CATEGORIES[0]
 _ARTWORK_WORDS = (
     "sculpture",
     "memorial",
@@ -151,18 +208,212 @@ _ARTWORK_WORDS = (
     "fountain",
 )
 
+# Additive relevance score components (documented; the total is roughly 0..1).
+# Interest must outweigh the full rating range so a relevant place beats a
+# higher-rated irrelevant one.
+_INTEREST_WEIGHT = 0.5
+_RATING_WEIGHT = 0.25
+_CATEGORY_WEIGHT = 0.25
+# Penalty applied to generic artwork that does not match a stated interest.
+_ARTWORK_PENALTY = 0.4
+# Missing ratings score neutrally rather than being disqualified.
+_NEUTRAL_RATING = 0.5
+# Places below this score are dropped from the itinerary prompt.
+_MIN_RELEVANCE_SCORE = 0.15
+
+# Category prior: museums and attractions are the primary sightseeing value,
+# restaurants are meal stops, generic artwork is weakest, unknown is neutral.
+_CATEGORY_PRIORS = {
+    MUSEUM_CATEGORY: 1.0,
+    _ATTRACTION_CATEGORY: 1.0,
+    _RESTAURANT_CATEGORY: 0.8,
+    _ARTWORK_CATEGORY: 0.2,
+}
+_DEFAULT_CATEGORY_PRIOR = 0.6
+
+# Extra penalty applied to generic artwork that does match a stated interest, so
+# a memorial or sculpture does not outrank a clearly relevant historic landmark.
+_ARTWORK_MATCHED_PENALTY = 0.1
+
+# Explicit interest-to-category mapping, restricted to categories the Geoapify
+# integration genuinely supports. Breadth matters: broad interests such as
+# history or architecture have no category entry, so they are matched through
+# the textual concepts in ``_INTEREST_TERM_MAP`` rather than treating every
+# attraction as relevant.
+_INTEREST_CATEGORY_MAP = {
+    "museum": MUSEUM_CATEGORY,
+    "museums": MUSEUM_CATEGORY,
+    "gallery": MUSEUM_CATEGORY,
+    "galleries": MUSEUM_CATEGORY,
+    "art": _ARTWORK_CATEGORY,
+    "arts": _ARTWORK_CATEGORY,
+    "artwork": _ARTWORK_CATEGORY,
+    "sculpture": _ARTWORK_CATEGORY,
+    "sculptures": _ARTWORK_CATEGORY,
+    "food": _RESTAURANT_CATEGORY,
+    "local food": _RESTAURANT_CATEGORY,
+    "restaurant": _RESTAURANT_CATEGORY,
+    "restaurants": _RESTAURANT_CATEGORY,
+    "cuisine": _RESTAURANT_CATEGORY,
+    "dining": _RESTAURANT_CATEGORY,
+}
+
+# Textual concepts matched (word-boundary aware) against a place's name,
+# category and description. Only concepts, never invented category identifiers.
+_INTEREST_TERM_MAP: dict[str, tuple[str, ...]] = {
+    "history": (
+        "historic",
+        "historical",
+        "heritage",
+        "castle",
+        "palace",
+        "fort",
+        "fortress",
+        "abbey",
+        "cathedral",
+        "church",
+        "chapel",
+        "monument",
+        "memorial",
+        "ruins",
+        "landmark",
+        "tower",
+        "medieval",
+        "roman",
+    ),
+    "architecture": (
+        "architecture",
+        "architectural",
+        "building",
+        "cathedral",
+        "church",
+        "chapel",
+        "tower",
+        "bridge",
+        "palace",
+        "hall",
+        "castle",
+        "gothic",
+        "baroque",
+        "modernist",
+    ),
+    "museum": ("museum", "gallery", "exhibition"),
+    "museums": ("museum", "gallery", "exhibition"),
+    "gallery": ("gallery", "exhibition"),
+    "galleries": ("gallery", "exhibition"),
+    "art": ("art", "gallery", "sculpture", "exhibition", "artwork"),
+    "arts": ("art", "gallery", "sculpture", "exhibition", "artwork"),
+    "food": (
+        "restaurant",
+        "bistro",
+        "cafe",
+        "market",
+        "food",
+        "cuisine",
+        "dining",
+        "eatery",
+        "brasserie",
+        "trattoria",
+        "tavern",
+    ),
+    "local food": (
+        "restaurant",
+        "bistro",
+        "cafe",
+        "market",
+        "food",
+        "cuisine",
+        "dining",
+        "eatery",
+    ),
+    "nature": (
+        "park",
+        "garden",
+        "botanical",
+        "nature",
+        "reserve",
+        "forest",
+        "lake",
+        "river",
+        "meadow",
+    ),
+    "shopping": ("market", "shopping", "mall", "boutique", "store", "arcade", "shop"),
+    "nightlife": ("bar", "pub", "nightclub", "nightlife", "club", "cocktail", "lounge"),
+}
+
+# Greedy geographic cohesion: a place joins the current cluster when it is
+# within this radius of the running cluster centroid, otherwise it seeds a new
+# cluster. 2 km approximates a walkable neighbourhood.
+_CLUSTER_RADIUS_KM = 2.0
+# Coordinates are rounded to this many decimals (~11 m) for duplicate detection.
+_DEDUPE_COORDINATES_PRECISION = 4
+
+
+@dataclass(frozen=True)
+class PlaceSelection:
+    """Places chosen for the itinerary prompt plus selection diagnostics."""
+
+    places: list[Place]
+    clusters: list[int]
+    available: int
+    excluded_relevance: int
+    excluded_duplicates: int
+    fallback_used: bool
+
+    @property
+    def selected(self) -> int:
+        return len(self.places)
+
+    def notes(self) -> list[str]:
+        """Concise diagnostics using the project's note conventions."""
+        notes: list[str] = []
+        if self.fallback_used:
+            notes.append(
+                "Place relevance filtering excluded every candidate; fell back "
+                "to the best available researched places."
+            )
+        notes.append(
+            f"Place selection: {self.selected} of {self.available} researched "
+            f"places prepared for the itinerary "
+            f"({self.excluded_relevance} excluded as low-relevance, "
+            f"{self.excluded_duplicates} duplicates removed)."
+        )
+        return notes
+
 
 def _interest_terms(interests: list[str]) -> list[str]:
     """Normalize interests into lowercase, non-empty search terms."""
     return [term.strip().lower() for term in interests if term.strip()]
 
 
+def _word_match(term: str, text: str) -> bool:
+    """Case-insensitive whole-word (or whole-phrase) match."""
+    return re.search(rf"\b{re.escape(term)}\b", text) is not None
+
+
 def _matches_interest(place: Place, terms: list[str]) -> bool:
-    """Return True when the place text contains any interest term."""
+    """Return True when the place matches any interest term.
+
+    Matching is word-boundary aware (so ``art`` does not match ``quarter``). Each
+    interest is matched against its own text and against the curated concepts in
+    :data:`_INTEREST_TERM_MAP`, and the explicitly supported category in
+    :data:`_INTEREST_CATEGORY_MAP`. ``terms`` must already be normalized by
+    :func:`_interest_terms`.
+    """
     if not terms:
         return False
     text = f"{place.name} {place.category} {place.description or ''}".lower()
-    return any(term in text for term in terms)
+    category = place.category.lower()
+    for term in terms:
+        if _word_match(term, text):
+            return True
+        for concept in _INTEREST_TERM_MAP.get(term, ()):
+            if _word_match(concept, text):
+                return True
+        mapped = _INTEREST_CATEGORY_MAP.get(term)
+        if mapped and (category == mapped or category.startswith(mapped + ".")):
+            return True
+    return False
 
 
 def _is_generic_artwork(place: Place) -> bool:
@@ -173,67 +424,231 @@ def _is_generic_artwork(place: Place) -> bool:
     return any(word in text for word in _ARTWORK_WORDS)
 
 
-def _relevance_rank(place: Place, terms: list[str]) -> tuple[int, float]:
-    """Rank key: interest matches first, generic artworks last, rating second."""
-    if _matches_interest(place, terms):
-        tier = 0
-    elif _is_generic_artwork(place):
-        tier = 2
-    else:
-        tier = 1
-    return tier, -(place.rating or 0.0)
+def _normalized_rating(place: Place) -> float:
+    if place.rating is None:
+        return _NEUTRAL_RATING
+    return max(0.0, min(place.rating / 5.0, 1.0))
+
+
+def _category_prior(place: Place) -> float:
+    return _CATEGORY_PRIORS.get(place.category, _DEFAULT_CATEGORY_PRIOR)
+
+
+def _relevance_score(place: Place, terms: list[str]) -> float:
+    """Additive relevance score (documented weights; roughly 0..1).
+
+    Components: interest match, normalized rating, category prior, and a
+    penalty for generic artwork. Unmatched artwork takes the larger penalty (and
+    is excluded outright); matched artwork takes a smaller penalty so a memorial
+    or sculpture does not outrank a clearly relevant historic landmark.
+    """
+    matched = _matches_interest(place, terms)
+    score = 0.0
+    if matched:
+        score += _INTEREST_WEIGHT
+    score += _RATING_WEIGHT * _normalized_rating(place)
+    score += _CATEGORY_WEIGHT * _category_prior(place)
+    if _is_generic_artwork(place):
+        score -= _ARTWORK_MATCHED_PENALTY if matched else _ARTWORK_PENALTY
+    return score
+
+
+def _is_relevant(place: Place, terms: list[str]) -> bool:
+    """Return True when the place passes the relevance filter."""
+    if _is_generic_artwork(place) and not _matches_interest(place, terms):
+        return False
+    return _relevance_score(place, terms) >= _MIN_RELEVANCE_SCORE
+
+
+def _relevance_sort_key(place: Place, terms: list[str]) -> tuple[float, float, str]:
+    """Deterministic order: score desc, rating desc, name asc."""
+    return (-_relevance_score(place, terms), -(place.rating or 0.0), place.name.lower())
+
+
+def _place_dedupe_key(place: Place) -> tuple[str, float | None, float | None]:
+    """Deterministic duplicate key: normalized name plus rounded coordinates."""
+    latitude = (
+        round(place.latitude, _DEDUPE_COORDINATES_PRECISION)
+        if place.latitude is not None
+        else None
+    )
+    longitude = (
+        round(place.longitude, _DEDUPE_COORDINATES_PRECISION)
+        if place.longitude is not None
+        else None
+    )
+    return (normalize_name(place.name), latitude, longitude)
+
+
+def _deduplicate_places(places: list[Place]) -> tuple[list[Place], int]:
+    """Collapse duplicate places by name and rounded coordinates (first-seen)."""
+    seen: set[tuple[str, float | None, float | None]] = set()
+    unique: list[Place] = []
+    removed = 0
+    for place in places:
+        key = _place_dedupe_key(place)
+        if key in seen:
+            removed += 1
+            continue
+        seen.add(key)
+        unique.append(place)
+    return unique, removed
+
+
+def _coordinates(place: Place) -> tuple[float, float] | None:
+    if place.latitude is None or place.longitude is None:
+        return None
+    return (place.latitude, place.longitude)
+
+
+def _distance_km(first: tuple[float, float], second: tuple[float, float]) -> float:
+    """Great-circle distance in kilometres."""
+    lat1, lon1 = first
+    lat2, lon2 = second
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
+    )
+    return 2 * 6371.0 * math.asin(math.sqrt(a))
+
+
+def _within_radius(place: Place, centroid: tuple[float, float]) -> bool:
+    coords = _coordinates(place)
+    if coords is None:
+        return False
+    return _distance_km(coords, centroid) <= _CLUSTER_RADIUS_KM
+
+
+def _choose_index(
+    remaining: list[Place],
+    pool: list[int],
+    seen_categories: set[str],
+) -> int:
+    """Pick the best candidate from ``pool``, preferring a new category."""
+    for index in pool:
+        if remaining[index].category not in seen_categories:
+            return index
+    return pool[0]
+
+
+def _cohesive_selection(
+    ordered: list[Place], limit: int
+) -> tuple[list[Place], list[int]]:
+    """Greedily select places, preferring nearby candidates and diversity.
+
+    ``ordered`` is already sorted best-first. Each pick prefers the best
+    remaining candidate within ``_CLUSTER_RADIUS_KM`` of the running cluster
+    centroid and a category not yet used; when nothing is nearby, the best
+    remaining candidate seeds a new cluster. Candidates without coordinates are
+    still eligible when nothing located is nearby. Bounded by ``limit``.
+    """
+    selected: list[Place] = []
+    clusters: list[int] = []
+    remaining = list(ordered)
+    seen_categories: set[str] = set()
+    centroid: tuple[float, float] | None = None
+    cluster_coords: list[tuple[float, float]] = []
+    cluster_id = -1
+
+    while remaining and len(selected) < limit:
+        pool: list[int]
+        new_cluster = False
+        if centroid is not None:
+            nearby = [
+                index
+                for index, place in enumerate(remaining)
+                if _within_radius(place, centroid)
+            ]
+            if nearby:
+                pool = nearby
+            else:
+                pool = list(range(len(remaining)))
+                new_cluster = True
+        else:
+            pool = list(range(len(remaining)))
+            new_cluster = True
+
+        index = _choose_index(remaining, pool, seen_categories)
+        place = remaining.pop(index)
+        if new_cluster:
+            cluster_id += 1
+            cluster_coords = []
+        selected.append(place)
+        clusters.append(cluster_id)
+        seen_categories.add(place.category)
+
+        coords = _coordinates(place)
+        if coords is not None:
+            cluster_coords.append(coords)
+            centroid = (
+                sum(point[0] for point in cluster_coords) / len(cluster_coords),
+                sum(point[1] for point in cluster_coords) / len(cluster_coords),
+            )
+    return selected, clusters
+
+
+def _select_places_detailed(
+    places: list[Place], interests: list[str], limit: int = MAX_PLACES_IN_PROMPT
+) -> PlaceSelection:
+    """Rank, filter, deduplicate and cluster places for the itinerary prompt."""
+    terms = _interest_terms(interests)
+    deduped, removed = _deduplicate_places(list(places))
+
+    candidates = [place for place in deduped if _is_relevant(place, terms)]
+    excluded = len(deduped) - len(candidates)
+
+    fallback = False
+    pool = candidates
+    if not pool and deduped:
+        # Never silently drop everything: fall back to the best available.
+        pool = deduped
+        fallback = True
+
+    ordered = sorted(pool, key=lambda place: _relevance_sort_key(place, terms))
+    selected, clusters = _cohesive_selection(ordered, limit)
+
+    if fallback:
+        logger.warning(
+            "Place relevance filtering excluded every candidate on %d researched "
+            "places; falling back to available places.",
+            len(places),
+        )
+
+    return PlaceSelection(
+        places=selected,
+        clusters=clusters,
+        available=len(places),
+        excluded_relevance=excluded,
+        excluded_duplicates=removed,
+        fallback_used=fallback,
+    )
 
 
 def _select_places(
     places: list[Place], interests: list[str], limit: int = MAX_PLACES_IN_PROMPT
 ) -> list[Place]:
-    """Rank places by interest relevance, then rating, preserving diversity.
-
-    Ranking is always applied, regardless of how many places were returned.
-    Interest matches come first, generic artworks and memorials are pushed to
-    the end unless they match an interest, and rating breaks ties. One place per
-    category is taken first so the result stays varied, then the remaining
-    places fill the limit in ranked order.
-    """
-    if not places:
-        return []
-
-    terms = _interest_terms(interests)
-    ranked = sorted(places, key=lambda place: _relevance_rank(place, terms))
-
-    selected: list[Place] = []
-    chosen: set[int] = set()
-    seen_categories: set[str] = set()
-    for position, place in enumerate(ranked):
-        if len(selected) >= limit:
-            return selected
-        if _is_generic_artwork(place) and not _matches_interest(place, terms):
-            continue
-        if place.category in seen_categories:
-            continue
-        selected.append(place)
-        chosen.add(position)
-        seen_categories.add(place.category)
-
-    for position, place in enumerate(ranked):
-        if len(selected) >= limit:
-            break
-        if position in chosen:
-            continue
-        selected.append(place)
-    return selected
+    """Return the places selected for the itinerary prompt (see detailed version)."""
+    return _select_places_detailed(places, interests, limit).places
 
 
-def _itinerary_prompt(state: TravelState) -> str:
+def _itinerary_prompt(
+    state: TravelState, selection: PlaceSelection | None = None
+) -> str:
     """Build a compact itinerary prompt without flight options or raw models."""
     request = state["request"]
+    if selection is None:
+        selection = _select_places_detailed(state.get("places", []), request.interests)
+    selection_pairs = zip(selection.places, selection.clusters, strict=True)
+    place_summaries = [
+        _place_summary(place, cluster) for place, cluster in selection_pairs
+    ]
     payload: dict[str, Any] = {
         "trip": _request_summary(request),
         "hotels": [_hotel_summary(hotel) for hotel in state.get("hotel_options", [])],
-        "places": [
-            _place_summary(place)
-            for place in _select_places(state.get("places", []), request.interests)
-        ],
+        "places": place_summaries,
     }
 
     flights = state.get("flight_options", [])
@@ -259,8 +674,20 @@ def _itinerary_prompt(state: TravelState) -> str:
         "Build a day-by-day itinerary from this research. Give every activity "
         "an explicit start (`time`) and end (`end_time`) in HH:MM.\n\n"
         f"{json.dumps(payload, indent=2)}\n\n"
-        "Use the geography tools to evaluate distances and travel times between "
-        "consecutive activities. Do not invent any values."
+        "Spread the researched places across all usable trip days, group nearby "
+        "places together, avoid unnecessary backtracking and leave realistic "
+        "breaks for meals and travel. Set each activity's `duration_minutes` "
+        "(use a place's `estimated_visit_duration_minutes` when provided). "
+        "Use only the researched places above as activities. Do not add "
+        "walking, taxi or travel entries as activities, and do not calculate "
+        "travel distances or durations. Schedule restaurants only as meal "
+        "stops, each with a `meal_period` of breakfast, lunch or dinner, and at "
+        "most one restaurant per meal period per day. Place each restaurant "
+        "within its meal window (breakfast 07:00-10:00, lunch 12:00-15:00, "
+        "dinner 18:00-21:00), allowing the walking time to reach it first. If "
+        "flight times are unknown, plan the arrival day with at most one light "
+        "activity later in the day and keep the departure day free. Do not "
+        "invent any values."
     )
 
 
@@ -277,6 +704,14 @@ def _correction_prompt(
         "The itinerary below failed validation. Fix the listed issues and "
         "return a corrected itinerary with one day per trip date and both "
         "start (`time`) and end (`end_time`) times for every activity.\n\n"
+        "Keep the activities that are already valid and resolve each reported "
+        "scheduling problem by re-timing or redistributing the affected "
+        "activities. If a restaurant conflicts, reschedule it within its meal "
+        "window (breakfast 07:00-10:00, lunch 12:00-15:00, dinner 18:00-21:00), "
+        "shifting nearby activities only when needed and keeping at most one "
+        "restaurant per meal period. Do not invent restaurants or rename "
+        "researched places, and do not repeat the same change without "
+        "addressing the underlying issue.\n\n"
         f"{json.dumps(payload, indent=2)}"
     )
 
@@ -354,10 +789,27 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
             "notes": ["Destination research produced no usable data."],
         }
 
+    # Prefer places parsed deterministically from the Geoapify tool payloads.
+    # The model's places are only trusted when the search was genuinely
+    # unavailable (not called, or failed); unusable results are never treated as
+    # permission to fall back to model-authored places.
+    extraction = extract_places(result.get("messages", []))
+    if extraction.status == STATUS_VALID:
+        places = merge_places(extraction.places, response.places)
+    elif allows_llm_fallback(extraction.status):
+        places = merge_places([], response.places)
+    else:
+        places = []
+
+    notes = list(response.notes)
+    status_note = place_status_note(extraction.status)
+    if status_note is not None:
+        notes.append(status_note)
+
     return {
-        "places": response.places,
+        "places": places,
         "weather": response.weather,
-        "notes": response.notes,
+        "notes": notes,
     }
 
 
@@ -456,49 +908,61 @@ def _has_coordinates(activity: ItineraryActivity) -> bool:
     return activity.latitude is not None and activity.longitude is not None
 
 
-def _normalize_name(name: str) -> str:
-    """Normalize a place name for matching: lowercase, collapsed whitespace."""
-    return " ".join(name.split()).lower()
+_TRANSIT_PREFIXES = ("walk to ", "walking to ", "travel to ", "taxi to ")
+
+
+def _activity_match_key(name: str) -> str:
+    """Normalize an activity name for matching against researched places.
+
+    Leading transit prefixes such as ``walk to`` or ``taxi to`` are stripped as
+    a defensive fallback so a transit-style label can still resolve to the real
+    place it refers to. Only exact normalized matches are used; partial or vague
+    matches are intentionally not attempted, to avoid associating an activity
+    with the wrong place.
+    """
+    normalized = normalize_name(name)
+    for prefix in _TRANSIT_PREFIXES:
+        if normalized.startswith(prefix):
+            return normalized[len(prefix) :].strip()
+    return normalized
 
 
 def _backfill_activity_coordinates(
     days: list[ItineraryDay], places: list[Place]
 ) -> tuple[list[ItineraryDay], list[str]]:
-    """Populate activity coordinates from matching research places.
+    """Align activities with matched research places.
 
     Activities are matched to places by normalized (case-insensitive,
-    whitespace-collapsed) name. Existing coordinates are preserved; activities
-    that cannot be matched keep empty coordinates and are reported in the notes.
-    No coordinates are invented.
+    whitespace-collapsed) name. When a place matches, its category and
+    coordinates are treated as authoritative: the researched coordinates
+    replace any the model supplied, and the researched category overwrites any
+    conflicting category. Existing coordinates are preserved only when the
+    matched place carries none. Activities that cannot be matched are left
+    unchanged (including their category and coordinates) and are reported in
+    the notes. Nothing is invented.
     """
     notes: list[str] = []
     by_name: dict[str, Place] = {}
     for place in places:
-        by_name.setdefault(_normalize_name(place.name), place)
+        by_name.setdefault(normalize_name(place.name), place)
 
     updated: list[ItineraryDay] = []
     for day in days:
         activities: list[ItineraryActivity] = []
         for activity in day.activities:
-            if _has_coordinates(activity):
-                activities.append(activity)
-                continue
-            match = by_name.get(_normalize_name(activity.name))
+            match = by_name.get(_activity_match_key(activity.name))
             if match is None:
                 notes.append(
                     f"No research place matched activity '{activity.name}' on "
-                    f"{day.date}; coordinates were left empty."
+                    f"{day.date}; its category and coordinates were left unchanged."
                 )
                 activities.append(activity)
                 continue
-            activities.append(
-                activity.model_copy(
-                    update={
-                        "latitude": match.latitude,
-                        "longitude": match.longitude,
-                    }
-                )
-            )
+            update: dict[str, Any] = {"category": match.category}
+            if match.latitude is not None and match.longitude is not None:
+                update["latitude"] = match.latitude
+                update["longitude"] = match.longitude
+            activities.append(activity.model_copy(update=update))
         updated.append(day.model_copy(update={"activities": activities}))
     return updated, notes
 
@@ -508,19 +972,39 @@ _ROUTE_STATUS_PHRASES = (
     "direction tool",
     "directions tool",
     "routing tool",
+    "routing tools",
     "route tool",
+    "route calculation",
+    "routing api",
+    "directions api",
+    "openrouteservice",
+    "open route service",
+    "distances and durations",
+    "travel distances and durations",
 )
 
 
 def _is_route_status_note(note: str) -> bool:
-    """Return True for model notes that describe whether routing tools ran.
+    """Return True for model notes that claim routing or distances were computed.
 
-    Route status is reported deterministically by :func:`_apply_routes`, so
-    model-authored claims about the routing tools are dropped rather than
-    trusted.
+    Route status is reported deterministically by :func:`_apply_routes`, so any
+    model-authored claim about routing tools, distances or durations is dropped
+    rather than trusted.
     """
     text = note.lower()
     return any(phrase in text for phrase in _ROUTE_STATUS_PHRASES)
+
+
+def _dedupe_notes(notes: list[str]) -> list[str]:
+    """Return unique notes in their original order, dropping exact duplicates."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for note in notes:
+        if note in seen:
+            continue
+        seen.add(note)
+        unique.append(note)
+    return unique
 
 
 def _parse_matrix(result: Any) -> tuple[list[list[float]], list[list[float]]] | None:
@@ -614,6 +1098,22 @@ async def _apply_routes(
     notes: list[str] = []
     updated = [day.model_copy(deep=True) for day in days]
 
+    # Clear any previous route values first so the returned data always
+    # describes the current activity sequence and never carries stale legs from
+    # a predecessor that no longer exists.
+    for day in updated:
+        for index, activity in enumerate(day.activities):
+            if (
+                activity.travel_distance_km is not None
+                or activity.travel_duration_minutes is not None
+            ):
+                day.activities[index] = activity.model_copy(
+                    update={
+                        "travel_distance_km": None,
+                        "travel_duration_minutes": None,
+                    }
+                )
+
     processed = sum(len(day.activities) for day in updated)
     with_coordinates = sum(
         1
@@ -685,8 +1185,29 @@ async def _apply_routes(
     return updated, notes
 
 
+async def _prepare_itinerary(
+    days: list[ItineraryDay], places: list[Place]
+) -> tuple[list[ItineraryDay], list[str], list[str]]:
+    """Backfill coordinates from research, then compute deterministic routes.
+
+    Routes are calculated before validation so the itinerary is checked against
+    the real ORS travel durations. Coordinates and route values are stored on
+    the arriving activity. Coordinate and route notes are returned separately so
+    the route notes can be recomputed against the finalized itinerary.
+    """
+    days, coordinate_notes = _backfill_activity_coordinates(days, places)
+    days, route_notes = await _apply_routes(days)
+    return days, coordinate_notes, route_notes
+
+
 async def itinerary_agent(state: TravelState) -> dict[str, Any]:
-    """Run the Itinerary Agent once both research agents have finished."""
+    """Run the Itinerary Agent, then route and validate deterministically.
+
+    The LLM plans activities only. After every LLM response the application
+    backfills coordinates and calculates ORS routes, then validates the
+    itinerary against the real travel durations; corrections repeat this cycle,
+    so route calculations are never duplicated within a single pass.
+    """
     if state.get("itinerary"):
         return {}
 
@@ -698,9 +1219,15 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
             ],
         }
 
+    request = state["request"]
+    places = state.get("places", [])
+    selection = _select_places_detailed(places, request.interests)
+
     try:
         agent = await create_itinerary_agent()
-        result = await _invoke_itinerary_agent(agent, _itinerary_prompt(state))
+        result = await _invoke_itinerary_agent(
+            agent, _itinerary_prompt(state, selection)
+        )
     except Exception as exc:
         return {
             "status": "planning",
@@ -716,10 +1243,18 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
             "notes": ["Itinerary generation produced no usable schedule."],
         }
 
-    days, notes, issues = validate_itinerary(
-        response.days, state["request"], state.get("flight_options")
+    flights = state.get("flight_options")
+
+    # Model notes describe whatever itinerary the model last produced; a
+    # successful correction supersedes the previous response, so only the final
+    # accepted response's notes are kept.
+    model_notes = list(response.notes)
+    selection_notes = list(selection.notes())
+
+    days, coordinate_notes, route_notes = await _prepare_itinerary(
+        response.days, places
     )
-    notes = [*response.notes, *notes]
+    days, final_validation_notes, issues = validate_itinerary(days, request, flights)
 
     attempts = 0
     while issues and attempts < MAX_ITINERARY_CORRECTIONS:
@@ -729,36 +1264,48 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
                 agent, _correction_prompt(state, days, issues)
             )
         except Exception as exc:
-            notes.append(f"Itinerary correction attempt failed: {exc}")
+            model_notes.append(f"Itinerary correction attempt failed: {exc}")
             break
         corrected = result.get("structured_response")
         if not isinstance(corrected, ItineraryResponse):
-            notes.append("Itinerary correction returned no structured result.")
+            model_notes.append("Itinerary correction returned no structured result.")
             break
-        days, more_notes, issues = validate_itinerary(
-            corrected.days, state["request"], state.get("flight_options")
+        model_notes = list(corrected.notes)
+        days, coordinate_notes, route_notes = await _prepare_itinerary(
+            corrected.days, places
         )
-        notes.extend(more_notes)
+        days, final_validation_notes, issues = validate_itinerary(
+            days, request, flights
+        )
+
+    # Only the final validation pass describes the itinerary moving into
+    # finalization; intermediate passes must not leak into user-facing notes.
+    scheduler_notes: list[str] = [*selection_notes, *final_validation_notes]
 
     if issues:
-        notes.extend(f"Unresolved itinerary issue: {issue}" for issue in issues)
+        scheduler_notes.extend(
+            f"Unresolved itinerary issue: {issue}" for issue in issues
+        )
 
-    days, fallback_notes = finalize_itinerary(
-        days, state["request"], state.get("flight_options")
-    )
-    notes.extend(fallback_notes)
+    activities_before = sum(len(day.activities) for day in days)
+    days, fallback_notes = finalize_itinerary(days, request, flights)
+    scheduler_notes.extend(fallback_notes)
 
-    # Route status is reported deterministically below, so drop any model note
-    # claiming whether the routing tools ran.
-    notes = [note for note in notes if not _is_route_status_note(note)]
+    # Finalization can drop activities, which invalidates the legs around them.
+    # Only recalculate when the itinerary actually changed, so route requests are
+    # never duplicated for an unchanged plan; either way the route notes describe
+    # the finalized itinerary.
+    if sum(len(day.activities) for day in days) != activities_before:
+        days, route_notes = await _apply_routes(days)
 
-    days, coordinate_notes = _backfill_activity_coordinates(
-        days, state.get("places", [])
-    )
-    notes.extend(coordinate_notes)
+    scheduler_notes.extend(coordinate_notes)
+    scheduler_notes.extend(route_notes)
 
-    days, route_notes = await _apply_routes(days)
-    notes.extend(route_notes)
+    # Route status is reported deterministically by ``_apply_routes``; drop any
+    # model-authored claim about routes or distances so the two cannot disagree.
+    notes = [note for note in model_notes if not _is_route_status_note(note)]
+    notes.extend(scheduler_notes)
+    notes = _dedupe_notes(notes)
 
     return {
         "status": "planning",
@@ -805,8 +1352,149 @@ def _missing_data_notes(state: TravelState) -> list[str]:
     return notes
 
 
+@dataclass(frozen=True)
+class PlanQuality:
+    """Deterministic quality assessment of a final TravelPlan (diagnostic only)."""
+
+    warnings: list[str]
+    status: str
+
+
+_PLACE_CATEGORY_PREFIXES = ("tourism", "entertainment", "catering")
+
+
+def _is_place_category(category: str) -> bool:
+    return category.lower().startswith(_PLACE_CATEGORY_PREFIXES)
+
+
+def _categories_compatible(first: str, second: str) -> bool:
+    a, b = first.lower(), second.lower()
+    return a == b or a.startswith(b + ".") or b.startswith(a + ".")
+
+
+def _trip_dates(request: TravelRequest) -> list[date]:
+    days: list[date] = []
+    current = request.departure_date
+    while current <= request.return_date:
+        days.append(current)
+        current = current + timedelta(days=1)
+    return days
+
+
+def _schedule_quality_warnings(plan: TravelPlan) -> list[str]:
+    """Report activities with invalid times or out-of-order days (no overlaps)."""
+    warnings: list[str] = []
+    for day in plan.itinerary:
+        previous_start: int | None = None
+        for activity in day.activities:
+            start = _start_minutes(activity)
+            end = _end_minutes(activity)
+            if start is None or end is None:
+                warnings.append(
+                    f"Activity '{activity.name}' on {day.date} has no valid "
+                    "start and end time."
+                )
+                continue
+            if previous_start is not None and start < previous_start:
+                warnings.append(
+                    f"Activities on {day.date} are not in chronological order."
+                )
+                break
+            previous_start = start
+    return warnings
+
+
+def _route_quality_warnings(plan: TravelPlan) -> list[str]:
+    """Report incomplete walking-route coverage once for the whole plan."""
+    incomplete: list[str] = []
+    for day in plan.itinerary:
+        routed, expected, _ = _day_route_coverage(day)
+        if expected and routed < expected:
+            incomplete.append(f"{day.date} ({routed}/{expected})")
+    if not incomplete:
+        return []
+    return [
+        "Walking-route coverage is incomplete for "
+        f"{len(incomplete)} day(s): {', '.join(incomplete)}."
+    ]
+
+
+def _identity_quality_warnings(plan: TravelPlan) -> list[str]:
+    """Report only confident identity conflicts, never ambiguous ones.
+
+    An activity is flagged only when its normalized name matches a researched
+    place but the categories disagree. Unmatched names are treated as ambiguous
+    (never flagged), and hotels/transport and other non-place activities are
+    ignored.
+    """
+    if not plan.places:
+        return []
+    by_name: dict[str, Place] = {}
+    for place in plan.places:
+        by_name.setdefault(normalize_name(place.name), place)
+    warnings: list[str] = []
+    seen: set[tuple[str, date]] = set()
+    for day in plan.itinerary:
+        for activity in day.activities:
+            if not _is_place_category(activity.category):
+                continue
+            match = by_name.get(_activity_match_key(activity.name))
+            if match is None:
+                match = by_name.get(normalize_name(activity.name))
+            if match is None or _categories_compatible(
+                activity.category, match.category
+            ):
+                continue
+            key = (activity.name, day.date)
+            if key in seen:
+                continue
+            seen.add(key)
+            warnings.append(
+                f"Activity '{activity.name}' on {day.date} has category "
+                f"'{activity.category}' but the researched place is "
+                f"'{match.category}'."
+            )
+    return warnings
+
+
+def _distribution_quality_warnings(plan: TravelPlan) -> list[str]:
+    """Report empty usable days, respecting arrival/departure constraints.
+
+    Arrival and departure days are legitimately light, so only intermediate days
+    are checked, and no fixed minimum number of activities is imposed.
+    """
+    request = plan.request
+    usable = {
+        day
+        for day in _trip_dates(request)
+        if day != request.departure_date and day != request.return_date
+    }
+    warnings: list[str] = []
+    for day in plan.itinerary:
+        if day.date in usable and not day.activities:
+            warnings.append(f"No activities were planned for {day.date}.")
+    return warnings
+
+
+def _assess_plan_quality(plan: TravelPlan) -> PlanQuality:
+    """Run the deterministic quality checks against the finalized plan."""
+    warnings = [
+        *_schedule_quality_warnings(plan),
+        *_route_quality_warnings(plan),
+        *_identity_quality_warnings(plan),
+        *_distribution_quality_warnings(plan),
+    ]
+    warnings = _dedupe_notes(warnings)
+    return PlanQuality(warnings=warnings, status="warnings" if warnings else "ok")
+
+
 def build_travel_plan(state: TravelState) -> TravelPlan:
-    """Assemble a TravelPlan from the current state without inventing data."""
+    """Assemble a TravelPlan from the current state without inventing data.
+
+    A deterministic quality assessment runs once against the assembled plan and
+    its warnings are appended to the notes. Nothing in the plan is modified,
+    reordered or removed.
+    """
     request = state["request"]
     cost = _estimate_total_cost(state)
     notes = [*state.get("notes", []), *_missing_data_notes(state)]
@@ -815,7 +1503,7 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
             "Estimated total cost is unavailable: it requires at least one "
             "flight and one hotel priced in the requested currency."
         )
-    return TravelPlan(
+    plan = TravelPlan(
         request=request,
         flight_options=list(state.get("flight_options", [])),
         hotel_options=list(state.get("hotel_options", [])),
@@ -826,6 +1514,9 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
         currency=request.currency,
         notes=notes,
     )
+    quality = _assess_plan_quality(plan)
+    notes = _dedupe_notes([*notes, *quality.warnings])
+    return plan.model_copy(update={"notes": notes})
 
 
 def _is_usable(state: TravelState) -> bool:
@@ -846,6 +1537,95 @@ def finalize_plan(state: TravelState) -> dict[str, Any]:
 def _escape(text: str) -> str:
     """Escape text for Telegram's HTML parse mode."""
     return html.escape(text, quote=False)
+
+
+def _travel_note(activity: ItineraryActivity) -> str:
+    """Render the walk leg to this activity, or an empty string when unknown.
+
+    ``None`` means the leg was not calculated and is omitted; a zero value is a
+    valid calculated leg and is shown as ``0``.
+    """
+    parts: list[str] = []
+    if activity.travel_duration_minutes is not None:
+        parts.append(f"{activity.travel_duration_minutes} min")
+    if activity.travel_distance_km is not None:
+        parts.append(f"{activity.travel_distance_km:.1f} km")
+    if not parts:
+        return ""
+    return "↳ " + " · ".join(parts) + " walk"
+
+
+def _day_walking_total(day: ItineraryDay) -> tuple[float, int] | None:
+    """Return the day's total walking distance and duration, or ``None``.
+
+    Route data lives on activities from index 1 onward, so a day with fewer than
+    two activities has no legs. The total is returned only when every leg has
+    both a distance and a duration; ``None`` is never treated as zero, and a
+    partial sum is never reported as complete.
+    """
+    activities = day.activities
+    if len(activities) < 2:
+        return None
+    total_distance = 0.0
+    total_duration = 0
+    for activity in activities[1:]:
+        if (
+            activity.travel_distance_km is None
+            or activity.travel_duration_minutes is None
+        ):
+            return None
+        total_distance += activity.travel_distance_km
+        total_duration += activity.travel_duration_minutes
+    return total_distance, total_duration
+
+
+def _transition_gap_reason(
+    previous: ItineraryActivity, arriving: ItineraryActivity
+) -> str:
+    """Explain why a leg has no route, using data already present.
+
+    A leg is unrouted when either endpoint has no coordinates (route calculation
+    is skipped) or, with both endpoints located, when the arriving activity
+    carries no calculated route. When neither condition can be established the
+    neutral ``route data unavailable`` is used.
+    """
+    located = (
+        previous.latitude is not None
+        and previous.longitude is not None
+        and arriving.latitude is not None
+        and arriving.longitude is not None
+    )
+    if not located:
+        return "missing coordinates"
+    return "route data unavailable"
+
+
+def _day_route_coverage(day: ItineraryDay) -> tuple[int, int, list[str]]:
+    """Return ``(routed, expected, missing)`` route coverage for a day.
+
+    ``expected`` is the number of transitions between consecutive activities
+    (``len(activities) - 1``; zero for days with fewer than two activities).
+    ``routed`` counts transitions whose arriving activity has both a distance
+    and a duration — a zero value counts as covered; only ``None`` is missing.
+    ``missing`` describes each unrouted transition by activity name and reason.
+    """
+    activities = day.activities
+    expected = max(len(activities) - 1, 0)
+    if expected == 0:
+        return 0, 0, []
+
+    routed = 0
+    missing: list[str] = []
+    for previous, arriving in zip(activities, activities[1:], strict=False):
+        if (
+            arriving.travel_distance_km is not None
+            and arriving.travel_duration_minutes is not None
+        ):
+            routed += 1
+            continue
+        reason = _transition_gap_reason(previous, arriving)
+        missing.append(f'"{arriving.name}" (from "{previous.name}": {reason})')
+    return routed, expected, missing
 
 
 def _hotel_line(hotel: HotelOption) -> str:
@@ -896,6 +1676,18 @@ def _format_plan(plan: TravelPlan) -> str:
                 lines.append(
                     f"    {when}{_escape(activity.name)} ({_escape(activity.category)})"
                 )
+                travel = _travel_note(activity)
+                if travel:
+                    lines.append(f"      {_escape(travel)}")
+            total = _day_walking_total(day)
+            if total is not None:
+                lines.append(f"  Walking total: {total[0]:.1f} km · {total[1]} min")
+            routed, expected, missing = _day_route_coverage(day)
+            if expected:
+                coverage = f"  Routed {routed} of {expected} transitions"
+                if missing:
+                    coverage += "; unrouted: " + ", ".join(missing)
+                lines.append(_escape(coverage))
 
     if plan.estimated_total_cost is not None:
         lines.append(

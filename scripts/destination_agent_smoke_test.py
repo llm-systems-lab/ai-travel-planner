@@ -1,10 +1,18 @@
 import asyncio
+import traceback
 
 from travel_agent.agents.destination import create_destination_agent
 
 
 async def main() -> None:
-    agent = await create_destination_agent()
+    try:
+        agent = await create_destination_agent()
+    except Exception as exc:
+        print("\n--- Agent creation failed ---")
+        print(f"Exception type: {type(exc).__name__}")
+        print(f"Exception: {exc}")
+        traceback.print_exc()
+        return
 
     prompt = """
     Research London, United Kingdom, for a trip from
@@ -32,7 +40,16 @@ async def main() -> None:
     print("Destination: London")
     print("Dates: December 15-18, 2026")
 
-    result = await agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+    try:
+        result = await agent.ainvoke(
+            {"messages": [{"role": "user", "content": prompt}]}
+        )
+    except Exception as exc:
+        print("\n--- Agent invocation failed ---")
+        print(f"Exception type: {type(exc).__name__}")
+        print(f"Exception: {exc}")
+        traceback.print_exc()
+        return
 
     print("\n--- Agent trace ---")
 

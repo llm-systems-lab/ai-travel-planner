@@ -1,12 +1,14 @@
 """Tests for the Travel Planner orchestration graph (all agents mocked)."""
 
 import asyncio
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from langchain_core.messages import AIMessage, ToolMessage
 
 from travel_agent.agents.destination import DestinationResponse
 from travel_agent.agents.itinerary import ItineraryResponse
@@ -823,9 +825,12 @@ def test_select_places_prefers_interest_over_artwork() -> None:
     selected = nodes._select_places(places, ["museum"])
 
     assert selected[0].name == "City Art Gallery"
+    names = [place.name for place in selected]
+    assert "Untitled Sculpture" not in names
+    assert "War Memorial" not in names
 
 
-def test_select_places_deprioritises_generic_artwork() -> None:
+def test_select_places_excludes_generic_artwork() -> None:
     places = [
         _place("Random Sculpture", "tourism.attraction.artwork", rating=5.0),
         _place("Local Museum", "tourism.attraction", rating=3.0),
@@ -834,7 +839,9 @@ def test_select_places_deprioritises_generic_artwork() -> None:
 
     selected = nodes._select_places(places, [])
 
-    assert selected[-1].name == "Random Sculpture"
+    names = [place.name for place in selected]
+    assert "Random Sculpture" not in names
+    assert set(names) == {"Local Museum", "Nice Park"}
 
 
 def test_select_places_keeps_artwork_matching_interest() -> None:
@@ -915,7 +922,7 @@ def test_backfill_matches_names_case_insensitively_and_normalised() -> None:
     assert notes == []
 
 
-def test_backfill_preserves_existing_coordinates() -> None:
+def test_backfill_replaces_llm_coordinates_with_researched() -> None:
     days = [
         ItineraryDay(
             date=date(2026, 12, 16),
@@ -935,6 +942,34 @@ def test_backfill_preserves_existing_coordinates() -> None:
     ]
 
     updated, _ = nodes._backfill_activity_coordinates(days, places)
+
+    assert updated[0].activities[0].latitude == 51.5
+    assert updated[0].activities[0].longitude == -0.1
+
+
+def test_backfill_preserves_coordinates_when_place_has_none() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                ItineraryActivity(
+                    name="Tower of London",
+                    category="c",
+                    latitude=10.0,
+                    longitude=20.0,
+                )
+            ],
+        )
+    ]
+    place = Place.model_construct(
+        name="Tower of London",
+        category="c",
+        latitude=None,
+        longitude=None,
+    )
+
+    updated, _ = nodes._backfill_activity_coordinates(days, [place])
 
     assert updated[0].activities[0].latitude == 10.0
     assert updated[0].activities[0].longitude == 20.0
@@ -1132,3 +1167,1870 @@ async def test_itinerary_correction_revalidates_with_flight_constraints(
 
     assert attempts["count"] == 1 + nodes.MAX_ITINERARY_CORRECTIONS
     assert any("arrival buffer" in note for note in result["notes"])
+
+
+def test_backfill_matches_transit_prefixed_activity_names() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                ItineraryActivity(name="Walk to Tower of London", category="c")
+            ],
+        )
+    ]
+    places = [
+        Place(name="Tower of London", category="c", latitude=51.5081, longitude=-0.0759)
+    ]
+
+    updated, notes = nodes._backfill_activity_coordinates(days, places)
+
+    assert updated[0].activities[0].latitude == 51.5081
+    assert updated[0].activities[0].longitude == -0.0759
+    assert notes == []
+
+
+def test_backfill_does_not_partial_match() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[ItineraryActivity(name="Tower", category="c")],
+        )
+    ]
+    places = [
+        Place(name="Tower of London", category="c", latitude=51.5081, longitude=-0.0759)
+    ]
+
+    updated, notes = nodes._backfill_activity_coordinates(days, places)
+
+    assert updated[0].activities[0].latitude is None
+    assert any("Tower" in note for note in notes)
+
+
+class _SequenceFakeAgent:
+    def __init__(self, responses: list[ItineraryResponse]) -> None:
+        self._responses = responses
+        self.calls = 0
+
+    async def ainvoke(self, _input: Any) -> dict[str, Any]:
+        index = min(self.calls, len(self._responses) - 1)
+        self.calls += 1
+        return {"structured_response": self._responses[index]}
+
+
+def make_research_state() -> TravelState:
+    """A state with enough research to run the Itinerary Agent, no places."""
+    state = create_initial_state(make_request())
+    state["weather"] = destination_response().weather
+    return state
+
+
+@pytest.mark.asyncio
+async def test_itinerary_agent_validates_with_route_durations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="10:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="10:05", end_time="11:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": response}
+
+    async def fake_apply(days: Any) -> tuple[Any, list[str]]:
+        updated = [day.model_copy(deep=True) for day in days]
+        for day in updated:
+            if len(day.activities) > 1:
+                day.activities[1] = day.activities[1].model_copy(
+                    update={"travel_duration_minutes": 10}
+                )
+        return updated, []
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", fake_apply)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    assert any("overlaps" in note for note in result["notes"])
+
+
+@pytest.mark.asyncio
+async def test_itinerary_agent_recalculates_routes_each_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[ItineraryActivity(name="NoTime", category="c")],
+            )
+        ]
+    )
+    route_calls = {"count": 0}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": invalid}
+
+    async def fake_apply(days: Any) -> tuple[Any, list[str]]:
+        route_calls["count"] += 1
+        return days, []
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", fake_apply)
+
+    await nodes.itinerary_agent(make_research_state())
+
+    # Initial pass + one per correction attempt + a final pass because
+    # finalization dropped the invalid activity (the itinerary changed).
+    assert route_calls["count"] == 1 + nodes.MAX_ITINERARY_CORRECTIONS + 1
+
+
+@pytest.mark.asyncio
+async def test_itinerary_agent_skips_route_recalculation_when_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="10:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="11:00", end_time="12:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+    route_calls = {"count": 0}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": valid}
+
+    async def fake_apply(days: Any) -> tuple[Any, list[str]]:
+        route_calls["count"] += 1
+        return days, []
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", fake_apply)
+
+    await nodes.itinerary_agent(make_research_state())
+
+    # Finalization changed nothing, so routes are not recalculated again.
+    assert route_calls["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_itinerary_agent_preserves_coordinates_from_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="11:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="10:00", end_time="12:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+    corrected = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00",
+                        end_time="10:00",
+                        name="A",
+                        category="c",
+                        latitude=1.0,
+                        longitude=2.0,
+                    ),
+                    ItineraryActivity(
+                        time="11:00",
+                        end_time="12:00",
+                        name="B",
+                        category="c",
+                        latitude=3.0,
+                        longitude=4.0,
+                    ),
+                ],
+            )
+        ]
+    )
+    sequence = _SequenceFakeAgent([initial, corrected])
+
+    async def fake_create() -> Any:
+        return sequence
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    assert sequence.calls == 2
+    day = next(day for day in result["itinerary"] if day.date == date(2026, 12, 16))
+    coordinates = {
+        activity.name: (activity.latitude, activity.longitude)
+        for activity in day.activities
+    }
+    assert coordinates["A"] == (1.0, 2.0)
+    assert coordinates["B"] == (3.0, 4.0)
+
+
+@pytest.mark.asyncio
+async def test_itinerary_agent_filters_model_route_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00",
+                        end_time="10:00",
+                        name="Tower of London",
+                        category="c",
+                    )
+                ],
+            )
+        ],
+        notes=[
+            "All travel distances and durations were calculated using OpenRouteService."
+        ],
+    )
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": response}
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    assert not any("openrouteservice" in note.lower() for note in result["notes"])
+    assert any("0 route(s) calculated" in note for note in result["notes"])
+
+
+@pytest.mark.asyncio
+async def test_itinerary_agent_ors_failure_is_graceful(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00",
+                        end_time="10:00",
+                        name="A",
+                        category="c",
+                        latitude=51.5,
+                        longitude=-0.1,
+                    ),
+                    ItineraryActivity(
+                        time="10:30",
+                        end_time="11:00",
+                        name="B",
+                        category="c",
+                        latitude=51.6,
+                        longitude=-0.2,
+                    ),
+                ],
+            )
+        ]
+    )
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": response}
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    async def failing_fetch(
+        client: Any, coordinates: list[tuple[float, float]]
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        raise RuntimeError("ors down")
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "MCPClient", FakeMCPClient)
+    monkeypatch.setattr(nodes, "_fetch_matrix", failing_fetch)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    day = next(day for day in result["itinerary"] if day.date == date(2026, 12, 16))
+    assert [activity.name for activity in day.activities] == ["A", "B"]
+    assert any("Distance matrix request failed" in note for note in result["notes"])
+
+
+def _search_messages(
+    *, tool_name: str, categories: list[str] | None, feature: dict[str, Any]
+) -> list[Any]:
+    args = {"radius": 1000}
+    if categories is not None:
+        args["categories"] = categories
+    return [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": tool_name, "args": args, "id": "c1", "type": "tool_call"}
+            ],
+        ),
+        ToolMessage(
+            content=json.dumps({"type": "FeatureCollection", "features": [feature]}),
+            tool_call_id="c1",
+            name=tool_name,
+        ),
+    ]
+
+
+def _museum_feature() -> dict[str, Any]:
+    return {
+        "type": "Feature",
+        "properties": {
+            "name": "Kirkaldy Testing Museum",
+            "lat": 51.5,
+            "lon": -0.1,
+            "categories": ["entertainment.museum"],
+            "place_id": "p1",
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_destination_node_prefers_deterministic_places(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = DestinationResponse(
+        places=[
+            Place(
+                name="Kirkaldy Testing Museum",
+                category="catering.restaurant",
+                latitude=9.9,
+                longitude=9.9,
+                rating=4.4,
+            )
+        ],
+        weather=destination_response().weather,
+        notes=["destination note"],
+    )
+    messages = _search_messages(
+        tool_name="search_places",
+        categories=["entertainment.museum"],
+        feature=_museum_feature(),
+    )
+    result_payload = {"structured_response": response, "messages": messages}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return result_payload
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_destination_agent", fake_create)
+
+    out = await nodes.destination_agent(create_initial_state(make_request()))
+
+    place = out["places"][0]
+    assert place.category == "entertainment.museum"
+    assert (place.latitude, place.longitude) == (51.5, -0.1)
+    assert place.rating == 4.4
+
+
+@pytest.mark.asyncio
+async def test_destination_node_drops_places_not_in_tool_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = DestinationResponse(
+        places=[
+            Place(
+                name="Kirkaldy Testing Museum",
+                category="catering.restaurant",
+                latitude=9.9,
+                longitude=9.9,
+            ),
+            Place(
+                name="Ghost Place",
+                category="tourism.attraction",
+                latitude=1.0,
+                longitude=1.0,
+            ),
+        ],
+        weather=destination_response().weather,
+    )
+    messages = _search_messages(
+        tool_name="search_places",
+        categories=["entertainment.museum"],
+        feature=_museum_feature(),
+    )
+    result_payload = {"structured_response": response, "messages": messages}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return result_payload
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_destination_agent", fake_create)
+
+    out = await nodes.destination_agent(create_initial_state(make_request()))
+
+    assert [place.name for place in out["places"]] == ["Kirkaldy Testing Museum"]
+
+
+@pytest.mark.asyncio
+async def test_destination_node_falls_back_without_tool_places(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = DestinationResponse(
+        places=[
+            Place(
+                name="Model Only Place",
+                category="tourism.attraction",
+                latitude=51.5,
+                longitude=-0.1,
+            )
+        ],
+        weather=destination_response().weather,
+    )
+    result_payload = {"structured_response": response}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return result_payload
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_destination_agent", fake_create)
+
+    out = await nodes.destination_agent(create_initial_state(make_request()))
+
+    assert [place.name for place in out["places"]] == ["Model Only Place"]
+
+
+@pytest.mark.asyncio
+async def test_destination_node_falls_back_when_search_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = DestinationResponse(
+        places=[
+            Place(
+                name="Model Only Place",
+                category="tourism.attraction",
+                latitude=51.5,
+                longitude=-0.1,
+            )
+        ],
+        weather=destination_response().weather,
+    )
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "search_attractions",
+                    "args": {"radius": 1000},
+                    "id": "c1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(
+            content="search failed",
+            tool_call_id="c1",
+            name="search_attractions",
+            status="error",
+        ),
+    ]
+    result_payload = {"structured_response": response, "messages": messages}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return result_payload
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_destination_agent", fake_create)
+
+    out = await nodes.destination_agent(create_initial_state(make_request()))
+
+    assert [place.name for place in out["places"]] == ["Model Only Place"]
+    assert any("failed" in note.lower() for note in out["notes"])
+
+
+@pytest.mark.asyncio
+async def test_destination_node_discards_llm_places_when_results_unusable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = DestinationResponse(
+        places=[
+            Place(
+                name="Model Only Place",
+                category="tourism.attraction",
+                latitude=51.5,
+                longitude=-0.1,
+            )
+        ],
+        weather=destination_response().weather,
+    )
+    unusable = {
+        "type": "Feature",
+        "properties": {
+            "name": "No Category",
+            "lat": 51.5,
+            "lon": -0.1,
+            "categories": [],
+        },
+    }
+    messages = _search_messages(
+        tool_name="search_attractions", categories=None, feature=unusable
+    )
+    result_payload = {"structured_response": response, "messages": messages}
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return result_payload
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    monkeypatch.setattr(nodes, "create_destination_agent", fake_create)
+
+    out = await nodes.destination_agent(create_initial_state(make_request()))
+
+    assert out["places"] == []
+    assert any("discarded" in note for note in out["notes"])
+
+
+def test_backfill_corrects_activity_category_from_place() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                ItineraryActivity(
+                    name="Kirkaldy Testing Museum",
+                    category="catering.restaurant",
+                )
+            ],
+        )
+    ]
+    places = [
+        Place(
+            name="Kirkaldy Testing Museum",
+            category="entertainment.museum",
+            latitude=51.5,
+            longitude=-0.1,
+        )
+    ]
+
+    updated, notes = nodes._backfill_activity_coordinates(days, places)
+
+    activity = updated[0].activities[0]
+    assert activity.category == "entertainment.museum"
+    assert (activity.latitude, activity.longitude) == (51.5, -0.1)
+    assert notes == []
+
+
+def test_backfill_corrects_category_and_replaces_coordinates() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                ItineraryActivity(
+                    name="Kirkaldy Testing Museum",
+                    category="catering.restaurant",
+                    latitude=10.0,
+                    longitude=20.0,
+                )
+            ],
+        )
+    ]
+    places = [
+        Place(
+            name="Kirkaldy Testing Museum",
+            category="entertainment.museum",
+            latitude=51.5,
+            longitude=-0.1,
+        )
+    ]
+
+    updated, _ = nodes._backfill_activity_coordinates(days, places)
+
+    activity = updated[0].activities[0]
+    assert activity.category == "entertainment.museum"
+    assert (activity.latitude, activity.longitude) == (51.5, -0.1)
+
+
+def test_backfill_leaves_unmatched_activity_unchanged() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                ItineraryActivity(name="Mystery Cafe", category="catering.restaurant")
+            ],
+        )
+    ]
+
+    updated, notes = nodes._backfill_activity_coordinates(days, [])
+
+    activity = updated[0].activities[0]
+    assert activity.category == "catering.restaurant"
+    assert activity.latitude is None
+    assert any("Mystery Cafe" in note for note in notes)
+
+
+def test_itinerary_prompt_includes_meal_scheduling() -> None:
+    prompt = nodes._itinerary_prompt(create_initial_state(make_request()))
+
+    assert "meal_period" in prompt
+    assert "at most one restaurant per meal period" in prompt.lower()
+
+
+def test_itinerary_prompt_mentions_unknown_flight_handling() -> None:
+    prompt = nodes._itinerary_prompt(create_initial_state(make_request()))
+
+    assert "flight times are unknown" in prompt.lower()
+    assert "keep the departure day free" in prompt.lower()
+
+
+@pytest.mark.asyncio
+async def test_itinerary_correction_receives_return_day_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 17),
+                title="Departure",
+                activities=[
+                    ItineraryActivity(
+                        time="12:00",
+                        end_time="13:00",
+                        name="Gallery",
+                        category="tourism.attraction",
+                    )
+                ],
+            )
+        ]
+    )
+    corrected = ItineraryResponse(
+        days=[ItineraryDay(date=date(2026, 12, 17), title="Departure", activities=[])]
+    )
+    prompts: list[str] = []
+
+    class CapturingAgent:
+        async def ainvoke(self, payload: Any) -> dict[str, Any]:
+            prompts.append(json.dumps(payload, default=str))
+            response = invalid if len(prompts) == 1 else corrected
+            return {"structured_response": response}
+
+    async def fake_create() -> Any:
+        return CapturingAgent()
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    assert any("kept free" in prompt for prompt in prompts)
+    day = next(day for day in result["itinerary"] if day.date == date(2026, 12, 17))
+    assert day.activities == []
+
+
+def _geo_place(
+    name: str,
+    latitude: float,
+    longitude: float,
+    *,
+    category: str = "tourism.attraction",
+    rating: float | None = 4.0,
+    description: str | None = None,
+) -> Place:
+    return Place(
+        name=name,
+        category=category,
+        latitude=latitude,
+        longitude=longitude,
+        rating=rating,
+        description=description,
+    )
+
+
+def test_relevance_score_interest_outweighs_rating() -> None:
+    terms = nodes._interest_terms(["museum"])
+    relevant = _place(
+        "City Museum", "tourism.attraction", rating=2.0, description="museum"
+    )
+    irrelevant = _place("Famous Landmark", "tourism.attraction", rating=5.0)
+
+    assert nodes._relevance_score(relevant, terms) > nodes._relevance_score(
+        irrelevant, terms
+    )
+
+
+def test_interest_matching_is_word_boundary_aware() -> None:
+    terms = nodes._interest_terms(["art"])
+
+    assert (
+        nodes._matches_interest(_place("Old Quarter", "tourism.attraction"), terms)
+        is False
+    )
+    assert (
+        nodes._matches_interest(_place("Art Gallery", "entertainment.museum"), terms)
+        is True
+    )
+
+
+def test_interest_category_mapping_matches_supported_categories() -> None:
+    terms = nodes._interest_terms(["dining"])
+    place = _place("Bistro", "catering.restaurant")
+
+    assert "dining" not in f"{place.name} {place.category}".lower()
+    assert nodes._matches_interest(place, terms) is True
+
+
+def test_broad_interest_does_not_match_all_attractions() -> None:
+    terms = nodes._interest_terms(["history"])
+
+    assert (
+        nodes._matches_interest(_place("City Park", "tourism.attraction"), terms)
+        is False
+    )
+
+
+def test_select_places_without_interests_uses_rating_and_category() -> None:
+    places = [
+        _place("Low Restaurant", "catering.restaurant", rating=1.0),
+        _place("Top Museum", "entertainment.museum", rating=5.0),
+    ]
+
+    selection = nodes._select_places_detailed(places, [])
+
+    assert [place.name for place in selection.places] == [
+        "Top Museum",
+        "Low Restaurant",
+    ]
+
+
+def test_missing_rating_is_not_disqualified() -> None:
+    places = [
+        _geo_place(
+            "Unrated Museum", 51.5, -0.1, category="entertainment.museum", rating=None
+        )
+    ]
+
+    selection = nodes._select_places_detailed(places, [])
+
+    assert [place.name for place in selection.places] == ["Unrated Museum"]
+
+
+def test_select_places_prefers_nearby_over_distant_outlier() -> None:
+    places = [
+        _geo_place("A Best", 51.500, -0.100, rating=5.0),
+        _geo_place("C Far", 51.800, -0.100, rating=4.9),
+        _geo_place("B Near", 51.501, -0.101, rating=4.8),
+    ]
+
+    selection = nodes._select_places_detailed(places, [])
+
+    assert [place.name for place in selection.places] == ["A Best", "B Near", "C Far"]
+    assert selection.clusters == [0, 0, 1]
+
+
+def test_select_places_deduplicates_by_name_and_coordinates() -> None:
+    places = [
+        _geo_place("Tower", 51.5000, -0.1000),
+        _geo_place("tower", 51.50004, -0.10004),
+    ]
+
+    selection = nodes._select_places_detailed(places, [])
+
+    assert [place.name for place in selection.places] == ["Tower"]
+    assert selection.excluded_duplicates == 1
+
+
+def test_select_places_does_not_pad_with_irrelevant_places() -> None:
+    places = [_place("Only Museum", "entertainment.museum", rating=4.0)]
+    places += [
+        _place(f"Sculpture {index}", "tourism.attraction.artwork", rating=5.0)
+        for index in range(5)
+    ]
+
+    selection = nodes._select_places_detailed(places, [])
+
+    assert [place.name for place in selection.places] == ["Only Museum"]
+
+
+def test_select_places_falls_back_when_all_filtered() -> None:
+    places = [_place("Random Sculpture", "tourism.attraction.artwork", rating=5.0)]
+
+    selection = nodes._select_places_detailed(places, [])
+
+    assert selection.fallback_used is True
+    assert [place.name for place in selection.places] == ["Random Sculpture"]
+    assert any("fell back" in note for note in selection.notes())
+
+
+def test_select_places_notes_report_diagnostics() -> None:
+    places = [
+        _place("Museum", "entertainment.museum", rating=4.0),
+        _place("museum", "entertainment.museum", rating=4.0),
+        _place("Sculpture", "tourism.attraction.artwork", rating=5.0),
+    ]
+
+    selection = nodes._select_places_detailed(places, [])
+    notes = selection.notes()
+
+    assert selection.excluded_duplicates == 1
+    assert any("Place selection:" in note for note in notes)
+    assert any("duplicates removed" in note for note in notes)
+
+
+def test_place_summary_includes_area_only_when_provided() -> None:
+    place = _place("Museum", "entertainment.museum")
+
+    assert nodes._place_summary(place, 2)["area"] == 2
+    assert "area" not in nodes._place_summary(place)
+
+
+def test_itinerary_prompt_includes_area_identifiers() -> None:
+    state = create_initial_state(make_request())
+    state["places"] = [
+        _place("Museum", "entertainment.museum", rating=4.0),
+        _place("Gallery", "tourism.attraction", rating=3.0),
+    ]
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert '"area"' in prompt
+
+
+def test_travel_note_renders_both_values() -> None:
+    activity = ItineraryActivity(
+        name="X",
+        category="c",
+        travel_duration_minutes=12,
+        travel_distance_km=0.87,
+    )
+
+    assert nodes._travel_note(activity) == "↳ 12 min · 0.9 km walk"
+
+
+def test_travel_note_omits_when_both_values_missing() -> None:
+    assert nodes._travel_note(ItineraryActivity(name="X", category="c")) == ""
+
+
+def test_travel_note_shows_single_value() -> None:
+    assert (
+        nodes._travel_note(
+            ItineraryActivity(name="X", category="c", travel_duration_minutes=5)
+        )
+        == "↳ 5 min walk"
+    )
+    assert (
+        nodes._travel_note(
+            ItineraryActivity(name="X", category="c", travel_distance_km=1.2)
+        )
+        == "↳ 1.2 km walk"
+    )
+
+
+def test_travel_note_shows_zero_values() -> None:
+    activity = ItineraryActivity(
+        name="X",
+        category="c",
+        travel_duration_minutes=0,
+        travel_distance_km=0.0,
+    )
+
+    assert nodes._travel_note(activity) == "↳ 0 min · 0.0 km walk"
+
+
+def test_day_walking_total_sums_complete_day() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            ItineraryActivity(name="A", category="c"),
+            ItineraryActivity(
+                name="B",
+                category="c",
+                travel_duration_minutes=12,
+                travel_distance_km=0.9,
+            ),
+            ItineraryActivity(
+                name="C",
+                category="c",
+                travel_duration_minutes=8,
+                travel_distance_km=0.4,
+            ),
+        ],
+    )
+
+    assert nodes._day_walking_total(day) == (1.3, 20)
+
+
+def test_day_walking_total_is_none_when_incomplete() -> None:
+    partial = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            ItineraryActivity(name="A", category="c"),
+            ItineraryActivity(
+                name="B",
+                category="c",
+                travel_duration_minutes=12,
+                travel_distance_km=0.9,
+            ),
+            ItineraryActivity(name="C", category="c"),
+        ],
+    )
+    single = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[ItineraryActivity(name="A", category="c")],
+    )
+    empty = ItineraryDay(date=date(2026, 12, 16), title="Day", activities=[])
+
+    assert nodes._day_walking_total(partial) is None
+    assert nodes._day_walking_total(single) is None
+    assert nodes._day_walking_total(empty) is None
+
+
+def test_day_walking_total_counts_zero_legs() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            ItineraryActivity(name="A", category="c"),
+            ItineraryActivity(
+                name="B",
+                category="c",
+                travel_duration_minutes=0,
+                travel_distance_km=0.0,
+            ),
+        ],
+    )
+
+    assert nodes._day_walking_total(day) == (0.0, 0)
+
+
+def test_format_plan_renders_travel_and_daily_total() -> None:
+    plan = TravelPlan(
+        request=make_request(),
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="10:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="10:30",
+                        end_time="11:30",
+                        name="B",
+                        category="c",
+                        travel_duration_minutes=12,
+                        travel_distance_km=0.9,
+                    ),
+                    ItineraryActivity(
+                        time="12:00",
+                        end_time="13:00",
+                        name="C",
+                        category="c",
+                        travel_duration_minutes=8,
+                        travel_distance_km=0.4,
+                    ),
+                ],
+            )
+        ],
+        currency="PLN",
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert "↳ 12 min · 0.9 km walk" in text
+    assert "↳ 8 min · 0.4 km walk" in text
+    assert "Walking total: 1.3 km · 20 min" in text
+
+
+def test_format_plan_omits_route_lines_and_partial_total() -> None:
+    plan = TravelPlan(
+        request=make_request(),
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(name="A", category="c"),
+                    ItineraryActivity(
+                        name="B",
+                        category="c",
+                        travel_duration_minutes=12,
+                        travel_distance_km=0.9,
+                    ),
+                    ItineraryActivity(name="C", category="c"),
+                ],
+            )
+        ],
+        currency="PLN",
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert "↳ 12 min · 0.9 km walk" in text
+    assert "Walking total" not in text
+
+
+@pytest.mark.asyncio
+async def test_apply_routes_clears_stale_route_fields() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            ItineraryActivity(name="A", category="c"),
+            ItineraryActivity(
+                name="B",
+                category="c",
+                travel_duration_minutes=99,
+                travel_distance_km=9.9,
+            ),
+        ],
+    )
+
+    updated, _ = await nodes._apply_routes([day])
+
+    assert updated[0].activities[1].travel_distance_km is None
+    assert updated[0].activities[1].travel_duration_minutes is None
+
+
+def test_dedupe_notes_preserves_order() -> None:
+    assert nodes._dedupe_notes(["a", "b", "a", "c", "b", "a"]) == ["a", "b", "c"]
+
+
+@pytest.mark.asyncio
+async def test_itinerary_notes_not_duplicated_across_corrections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    overlapping = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="11:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="10:00", end_time="12:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+    fixed = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="10:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="11:00", end_time="12:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+    sequence = _SequenceFakeAgent([overlapping, fixed])
+
+    async def fake_create() -> Any:
+        return sequence
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+    notes = result["notes"]
+
+    # A correction actually happened.
+    assert sequence.calls >= 2
+    # Flight and per-day notes are not duplicated between passes.
+    assert sum("No flight options were found" in note for note in notes) == 1
+    assert (
+        sum("No activities were planned for 2026-12-15" in note for note in notes) == 1
+    )
+    # The resolved overlap is not reported as unresolved and leaves no trace.
+    assert not any("Unresolved itinerary issue" in note for note in notes)
+    assert not any("overlaps" in note for note in notes)
+    # The corrected itinerary is kept.
+    day = next(day for day in result["itinerary"] if day.date == date(2026, 12, 16))
+    assert [activity.name for activity in day.activities] == ["A", "B"]
+
+
+@pytest.mark.asyncio
+async def test_itinerary_notes_keep_unresolved_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[ItineraryActivity(name="NoTime", category="c")],
+            )
+        ]
+    )
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": invalid}
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    assert any("Unresolved itinerary issue" in note for note in result["notes"])
+    # Legitimate missing-flight note is preserved.
+    assert any("No flight options were found" in note for note in result["notes"])
+
+
+def _route_activity(
+    name: str,
+    *,
+    time: str | None = None,
+    end_time: str | None = None,
+    category: str = "tourism.attraction",
+    distance: float | None = None,
+    duration: int | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> ItineraryActivity:
+    return ItineraryActivity(
+        name=name,
+        category=category,
+        time=time,
+        end_time=end_time,
+        travel_distance_km=distance,
+        travel_duration_minutes=duration,
+        latitude=latitude,
+        longitude=longitude,
+    )
+
+
+def test_day_route_coverage_full() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1),
+            _route_activity(
+                "B", distance=0.9, duration=12, latitude=51.51, longitude=-0.11
+            ),
+            _route_activity(
+                "C", distance=0.4, duration=8, latitude=51.52, longitude=-0.12
+            ),
+        ],
+    )
+
+    assert nodes._day_route_coverage(day) == (2, 2, [])
+
+
+def test_day_route_coverage_partial() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1),
+            _route_activity(
+                "B", distance=0.9, duration=12, latitude=51.51, longitude=-0.11
+            ),
+            _route_activity("C", latitude=51.52, longitude=-0.12),
+        ],
+    )
+
+    routed, expected, missing = nodes._day_route_coverage(day)
+
+    assert (routed, expected) == (1, 2)
+    assert missing == ['"C" (from "B": route data unavailable)']
+
+
+def test_day_route_coverage_none() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1),
+            _route_activity("B", latitude=51.51, longitude=-0.11),
+        ],
+    )
+
+    assert nodes._day_route_coverage(day) == (
+        0,
+        1,
+        ['"B" (from "A": route data unavailable)'],
+    )
+
+
+def test_day_route_coverage_zero_counts_as_covered() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1),
+            _route_activity(
+                "B", distance=0.0, duration=0, latitude=51.5, longitude=-0.1
+            ),
+        ],
+    )
+
+    assert nodes._day_route_coverage(day) == (1, 1, [])
+
+
+def test_day_route_coverage_distinguishes_missing_coordinates() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1),
+            _route_activity(
+                "B", distance=0.9, duration=12, latitude=51.51, longitude=-0.11
+            ),
+            _route_activity("C"),
+        ],
+    )
+
+    routed, expected, missing = nodes._day_route_coverage(day)
+
+    assert (routed, expected) == (1, 2)
+    assert missing == ['"C" (from "B": missing coordinates)']
+
+
+def test_day_route_coverage_single_activity_has_no_transitions() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[_route_activity("A", latitude=51.5, longitude=-0.1)],
+    )
+
+    assert nodes._day_route_coverage(day) == (0, 0, [])
+
+
+def test_format_plan_renders_route_coverage() -> None:
+    plan = TravelPlan(
+        request=make_request(),
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity("A", latitude=51.5, longitude=-0.1),
+                    _route_activity(
+                        "B",
+                        distance=0.9,
+                        duration=12,
+                        latitude=51.51,
+                        longitude=-0.11,
+                    ),
+                    _route_activity("C", latitude=51.52, longitude=-0.12),
+                ],
+            )
+        ],
+        currency="PLN",
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert "Routed 1 of 2 transitions" in text
+    assert 'unrouted: "C" (from "B": route data unavailable)' in text
+    assert "↳ 12 min · 0.9 km walk" in text
+
+
+@pytest.mark.asyncio
+async def test_route_coverage_reflects_finalized_itinerary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="10:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="10:30", end_time="11:00", name="B", category="c"
+                    ),
+                    ItineraryActivity(name="C", category="c"),
+                ],
+            )
+        ]
+    )
+
+    class FakeAgent:
+        async def ainvoke(self, _input: Any) -> dict[str, Any]:
+            return {"structured_response": response}
+
+    async def fake_create() -> Any:
+        return FakeAgent()
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+    plan = TravelPlan(
+        request=make_request(), itinerary=result["itinerary"], currency="PLN"
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert "Routed 0 of 1 transitions" in text
+    assert '"C" (from' not in text
+
+
+@pytest.mark.asyncio
+async def test_route_coverage_not_duplicated_across_corrections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    overlapping = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="11:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="10:00", end_time="12:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+    fixed = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00", end_time="10:00", name="A", category="c"
+                    ),
+                    ItineraryActivity(
+                        time="11:00", end_time="12:00", name="B", category="c"
+                    ),
+                ],
+            )
+        ]
+    )
+    sequence = _SequenceFakeAgent([overlapping, fixed])
+
+    async def fake_create() -> Any:
+        return sequence
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+    plan = TravelPlan(
+        request=make_request(), itinerary=result["itinerary"], currency="PLN"
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert sequence.calls >= 2
+    assert text.count("Routed ") == 1
+
+
+def test_history_interest_matches_historic_landmarks() -> None:
+    terms = nodes._interest_terms(["history"])
+
+    assert nodes._matches_interest(
+        _place("Tower of London", "tourism.attraction"), terms
+    )
+    assert nodes._matches_interest(
+        _place("Buckingham Palace", "tourism.attraction"), terms
+    )
+    assert nodes._matches_interest(
+        _place("Heritage Centre", "tourism.attraction"), terms
+    )
+
+
+def test_architecture_interest_matches_architectural_landmarks() -> None:
+    terms = nodes._interest_terms(["architecture"])
+
+    assert nodes._matches_interest(
+        _place("St Paul's Cathedral", "tourism.attraction"), terms
+    )
+    assert nodes._matches_interest(_place("Tower Bridge", "tourism.attraction"), terms)
+
+
+def test_museum_interest_still_matches_museums_and_galleries() -> None:
+    terms = nodes._interest_terms(["museums"])
+
+    assert nodes._matches_interest(_place("City Museum", "entertainment.museum"), terms)
+    assert nodes._matches_interest(
+        _place("National Gallery", "entertainment.museum"), terms
+    )
+
+
+def test_local_food_interest_matches_restaurant_places() -> None:
+    terms = nodes._interest_terms(["local food"])
+
+    assert nodes._matches_interest(
+        _place("Borough Market", "catering.restaurant"), terms
+    )
+    assert nodes._matches_interest(_place("The Ivy", "catering.restaurant"), terms)
+
+
+def test_generic_artwork_does_not_outrank_historic_landmark() -> None:
+    places = [
+        _place("War Memorial", "tourism.attraction.artwork", rating=5.0),
+        _place("Tower of London", "tourism.attraction", rating=3.0),
+    ]
+
+    selection = nodes._select_places_detailed(places, ["history"])
+    names = [place.name for place in selection.places]
+
+    assert names[0] == "Tower of London"
+    assert "War Memorial" in names
+
+
+def test_museums_do_not_dominate_other_interests() -> None:
+    places = [
+        _place("City Museum", "entertainment.museum", rating=3.0),
+        _place("Tower of London", "tourism.attraction", rating=4.5),
+    ]
+
+    selection = nodes._select_places_detailed(places, ["museums", "history"])
+    names = [place.name for place in selection.places]
+
+    assert set(names) == {"City Museum", "Tower of London"}
+    # A clearly relevant, higher-rated landmark can outrank the museum.
+    assert names[0] == "Tower of London"
+
+
+def test_destination_prompt_includes_balanced_selection_guidance() -> None:
+    request = make_request().model_copy(
+        update={"interests": ["history", "architecture", "museums", "local food"]}
+    )
+
+    prompt = nodes._destination_prompt(request)
+
+    for term in ("history", "architecture", "museums", "local food"):
+        assert term in prompt
+    assert "balanced selection" in prompt.lower()
+    assert "historical and architectural" in prompt.lower()
+    assert "reflect local food" in prompt.lower()
+
+
+def test_destination_prompt_conditions_restaurants_on_food_interest() -> None:
+    request = make_request().model_copy(update={"interests": ["history"]})
+
+    prompt = nodes._destination_prompt(request)
+
+    assert "only if they suit the request" in prompt.lower()
+    assert "reflect local food" not in prompt.lower()
+
+
+def test_itinerary_prompt_includes_schedule_guidance() -> None:
+    state = create_initial_state(make_request())
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert "Spread the researched places" in prompt
+    assert "duration_minutes" in prompt
+    assert "estimated_visit_duration_minutes" in prompt
+
+
+def test_correction_prompt_asks_to_fix_scheduling_issues() -> None:
+    state = create_initial_state(make_request())
+
+    prompt = nodes._correction_prompt(state, [], ["Activity 'A' leaves a gap."])
+
+    assert "underlying issue" in prompt.lower()
+    assert "gap" in prompt
+
+
+def test_place_summary_includes_estimated_visit_duration() -> None:
+    summary = nodes._place_summary(_place("Museum", "entertainment.museum"))
+
+    assert "estimated_visit_duration_minutes" in summary
+
+
+def test_itinerary_prompt_includes_meal_windows() -> None:
+    state = create_initial_state(make_request())
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert "07:00-10:00" in prompt
+    assert "12:00-15:00" in prompt
+    assert "18:00-21:00" in prompt
+
+
+def test_correction_prompt_includes_meal_windows() -> None:
+    state = create_initial_state(make_request())
+
+    prompt = nodes._correction_prompt(state, [], [])
+
+    assert "meal window" in prompt.lower()
+    assert "12:00-15:00" in prompt
+
+
+@pytest.mark.asyncio
+async def test_correction_reschedules_restaurant_preserving_sightseeing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00",
+                        end_time="10:00",
+                        name="Museum",
+                        category="tourism.attraction",
+                    ),
+                    ItineraryActivity(
+                        time="16:00",
+                        end_time="17:00",
+                        name="Late Lunch",
+                        category="catering.restaurant",
+                        meal_period="lunch",
+                    ),
+                ],
+            )
+        ]
+    )
+    fixed = ItineraryResponse(
+        days=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    ItineraryActivity(
+                        time="09:00",
+                        end_time="10:00",
+                        name="Museum",
+                        category="tourism.attraction",
+                    ),
+                    ItineraryActivity(
+                        time="13:00",
+                        end_time="14:00",
+                        name="Late Lunch",
+                        category="catering.restaurant",
+                        meal_period="lunch",
+                    ),
+                ],
+            )
+        ]
+    )
+    sequence = _SequenceFakeAgent([initial, fixed])
+
+    async def fake_create() -> Any:
+        return sequence
+
+    async def no_routes(days: Any) -> tuple[Any, list[str]]:
+        return days, []
+
+    monkeypatch.setattr(nodes, "create_itinerary_agent", fake_create)
+    monkeypatch.setattr(nodes, "_apply_routes", no_routes)
+
+    result = await nodes.itinerary_agent(make_research_state())
+
+    assert sequence.calls == 2
+    day = next(day for day in result["itinerary"] if day.date == date(2026, 12, 16))
+    by_name = {activity.name: activity for activity in day.activities}
+    assert by_name["Museum"].time == "09:00"
+    assert by_name["Late Lunch"].time == "13:00"
+
+
+def _quality_plan(
+    *,
+    places: list[Place] | None = None,
+    itinerary: list[ItineraryDay] | None = None,
+) -> TravelPlan:
+    return TravelPlan(
+        request=make_request(),
+        places=places or [],
+        itinerary=itinerary or [],
+        currency="PLN",
+    )
+
+
+def test_quality_gate_passes_valid_plan() -> None:
+    plan = _quality_plan(
+        places=[_place("Museum", "tourism.attraction")],
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity(
+                        "Museum",
+                        time="09:00",
+                        end_time="10:00",
+                        latitude=51.5,
+                        longitude=-0.1,
+                    )
+                ],
+            )
+        ],
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert quality.status == "ok"
+    assert quality.warnings == []
+
+
+def test_quality_gate_reports_unordered_activities() -> None:
+    plan = _quality_plan(
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity("B", time="11:00", end_time="12:00"),
+                    _route_activity("A", time="09:00", end_time="10:00"),
+                ],
+            )
+        ]
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert any("chronological order" in warning for warning in quality.warnings)
+
+
+def test_quality_gate_reports_incomplete_route_coverage_once() -> None:
+    plan = _quality_plan(
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity("A", time="09:00", end_time="10:00"),
+                    _route_activity("B", time="11:00", end_time="12:00"),
+                ],
+            )
+        ]
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+    route_warnings = [w for w in quality.warnings if "route coverage" in w.lower()]
+
+    assert len(route_warnings) == 1
+
+
+def test_quality_gate_identity_reliable_match_passes() -> None:
+    plan = _quality_plan(
+        places=[_place("Tower of London", "tourism.attraction")],
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity("Tower of London", time="09:00", end_time="10:00")
+                ],
+            )
+        ],
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert quality.warnings == []
+
+
+def test_quality_gate_identity_conflict_reported() -> None:
+    plan = _quality_plan(
+        places=[_place("Tower of London", "tourism.attraction")],
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity(
+                        "Tower of London",
+                        time="09:00",
+                        end_time="10:00",
+                        category="entertainment.museum",
+                    )
+                ],
+            )
+        ],
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert any("researched place is" in warning for warning in quality.warnings)
+
+
+def test_quality_gate_identity_ambiguous_no_warning() -> None:
+    plan = _quality_plan(
+        places=[_place("Tower of London", "tourism.attraction")],
+        itinerary=[
+            ItineraryDay(
+                date=date(2026, 12, 16),
+                title="Day",
+                activities=[
+                    _route_activity(
+                        "Unmatched Landmark", time="09:00", end_time="10:00"
+                    )
+                ],
+            )
+        ],
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert quality.warnings == []
+
+
+def test_quality_gate_flags_empty_usable_day() -> None:
+    plan = _quality_plan(
+        itinerary=[ItineraryDay(date=date(2026, 12, 16), title="Day", activities=[])]
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert any(
+        "No activities were planned for 2026-12-16" in w for w in quality.warnings
+    )
+
+
+def test_quality_gate_skips_arrival_and_departure_days() -> None:
+    plan = _quality_plan(
+        itinerary=[
+            ItineraryDay(date=date(2026, 12, 15), title="Arrival", activities=[]),
+            ItineraryDay(date=date(2026, 12, 17), title="Departure", activities=[]),
+        ]
+    )
+
+    quality = nodes._assess_plan_quality(plan)
+
+    assert quality.warnings == []
+
+
+def test_quality_gate_does_not_modify_activities() -> None:
+    itinerary = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                _route_activity("A", time="09:00", end_time="10:00"),
+                _route_activity("B", time="11:00", end_time="12:00"),
+            ],
+        )
+    ]
+    state = create_initial_state(make_request())
+    state["itinerary"] = itinerary
+
+    plan = nodes.build_travel_plan(state)
+
+    assert plan.itinerary == itinerary
+
+
+def test_build_travel_plan_dedupes_notes_and_preserves_missing_data() -> None:
+    state = create_initial_state(make_request())
+    state["notes"] = ["A", "A", "B"]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert plan.notes.count("A") == 1
+    assert plan.notes.count("B") == 1
+    assert any(
+        "No attractions or restaurants are available" in note for note in plan.notes
+    )
+
+
+def test_build_travel_plan_runs_quality_assessment_on_final_plan() -> None:
+    state = create_initial_state(make_request())
+    state["itinerary"] = [
+        ItineraryDay(date=date(2026, 12, 16), title="Day", activities=[])
+    ]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert any("No activities were planned for 2026-12-16" in n for n in plan.notes)

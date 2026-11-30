@@ -7,12 +7,9 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from travel_agent.agents import itinerary
 from travel_agent.agents.itinerary import (
-    EXPECTED_TOOL_NAMES,
     SYSTEM_PROMPT,
-    TRAVEL_GEOGRAPHY_SERVER,
     ItineraryResponse,
     build_gemini_model,
-    build_geography_mcp_config,
     create_itinerary_agent,
 )
 from travel_agent.config import Settings
@@ -26,39 +23,6 @@ def make_settings(**overrides: Any) -> Settings:
     }
     base.update(overrides)
     return Settings(_env_file=None, **base)
-
-
-class FakeTool:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-def install_fake_adapter(
-    monkeypatch: pytest.MonkeyPatch,
-    tools: list[FakeTool],
-    *,
-    fail: bool = False,
-) -> dict[str, Any]:
-    captured: dict[str, Any] = {}
-
-    class FakeAdapterContext:
-        def __init__(self, target: Any) -> None:
-            captured["target"] = target
-
-        async def __aenter__(self) -> "FakeAdapterContext":
-            captured["entered"] = True
-            if fail:
-                raise RuntimeError("mcp connect failed")
-            return self
-
-        async def __aexit__(self, *exc_info: object) -> None:
-            captured["exited"] = True
-
-        async def list_tools(self) -> list[FakeTool]:
-            return tools
-
-    monkeypatch.setattr(itinerary, "MCPAdapter", FakeAdapterContext)
-    return captured
 
 
 def test_build_gemini_model_uses_configured_settings() -> None:
@@ -76,17 +40,53 @@ def test_build_gemini_model_requires_api_key(monkeypatch: pytest.MonkeyPatch) ->
         build_gemini_model(make_settings(gemini_api_key=None, google_api_key=None))
 
 
-def test_build_geography_mcp_config_targets_server() -> None:
-    server = build_geography_mcp_config()["mcpServers"][TRAVEL_GEOGRAPHY_SERVER]
-
-    assert server["command"] == "uv"
-    assert "--project" in server["args"]
-    assert "travel_agent.mcp_servers.travel_geography.server" in server["args"]
-    assert server["env"]["PYTHONPATH"] == str(itinerary.PROJECT_ROOT / "src")
+def test_system_prompt_forbids_transit_activities() -> None:
+    for phrase in ("Walk to", "Taxi to", "Travel to"):
+        assert phrase in SYSTEM_PROMPT
+    assert "travel_distance_km" in SYSTEM_PROMPT
+    assert "travel_duration_minutes" in SYSTEM_PROMPT
 
 
-def test_expected_tool_names() -> None:
-    assert set(EXPECTED_TOOL_NAMES) == {"get_directions", "get_distance_matrix"}
+def test_system_prompt_does_not_reference_routing_tools() -> None:
+    assert "get_distance_matrix" not in SYSTEM_PROMPT
+    assert "get_directions" not in SYSTEM_PROMPT
+
+
+def test_system_prompt_requires_researched_places_and_coordinates() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "only the researched places" in lowered
+    assert "coordinates" in lowered
+
+
+def test_system_prompt_covers_meal_scheduling() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "meal_period" in lowered
+    assert "breakfast" in lowered
+    assert "at most one restaurant" in lowered
+    assert "restaurant is a meal stop" in lowered
+
+
+def test_system_prompt_covers_pace_distribution_and_durations() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "relaxed" in lowered
+    assert "moderate" in lowered
+    assert "packed" in lowered
+    assert "spread the researched places" in lowered
+    assert "duration_minutes" in lowered
+    assert "estimated_visit_duration_minutes" in lowered
+
+
+def test_system_prompt_uses_packed_travel_pace() -> None:
+    assert "packed" in SYSTEM_PROMPT
+    assert "fast allows" not in SYSTEM_PROMPT
+
+
+def test_system_prompt_covers_unknown_flight_times() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "may be unknown" in lowered
+    assert "at most one light activity" in lowered
+    assert "kept free" in lowered
+    assert "airport transfer times" in lowered
 
 
 def test_itinerary_response_model_shape() -> None:
@@ -99,15 +99,10 @@ def test_itinerary_response_model_shape() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_itinerary_agent_wires_tools_prompt_and_response_format(
+async def test_create_itinerary_agent_has_no_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tools = [
-        FakeTool("get_directions"),
-        FakeTool("get_distance_matrix"),
-        FakeTool("unexpected_tool"),
-    ]
-    captured = install_fake_adapter(monkeypatch, tools)
+    captured: dict[str, Any] = {}
     sentinel_model = object()
     sentinel_agent = object()
 
@@ -122,9 +117,6 @@ async def test_create_itinerary_agent_wires_tools_prompt_and_response_format(
         captured["tools"] = tools
         captured["system_prompt"] = system_prompt
         captured["response_format"] = response_format
-        captured["created_inside_context"] = bool(
-            captured.get("entered") and not captured.get("exited")
-        )
         return sentinel_agent
 
     monkeypatch.setattr(itinerary, "build_gemini_model", lambda: sentinel_model)
@@ -134,32 +126,6 @@ async def test_create_itinerary_agent_wires_tools_prompt_and_response_format(
 
     assert agent is sentinel_agent
     assert captured["model"] is sentinel_model
-    assert [tool.name for tool in captured["tools"]] == list(EXPECTED_TOOL_NAMES)
+    assert captured["tools"] == []
     assert captured["system_prompt"] == SYSTEM_PROMPT
     assert captured["response_format"] is ItineraryResponse
-    assert captured["created_inside_context"] is True
-    assert captured["exited"] is True
-    target = captured["target"]["mcpServers"][TRAVEL_GEOGRAPHY_SERVER]
-    assert target["command"] == "uv"
-
-
-@pytest.mark.asyncio
-async def test_create_itinerary_agent_missing_tool_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    install_fake_adapter(monkeypatch, [FakeTool("get_directions")])
-    monkeypatch.setattr(itinerary, "build_gemini_model", lambda: object())
-
-    with pytest.raises(RuntimeError, match="missing expected tools"):
-        await create_itinerary_agent()
-
-
-@pytest.mark.asyncio
-async def test_create_itinerary_agent_propagates_mcp_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    install_fake_adapter(monkeypatch, [], fail=True)
-    monkeypatch.setattr(itinerary, "build_gemini_model", lambda: object())
-
-    with pytest.raises(RuntimeError, match="mcp connect failed"):
-        await create_itinerary_agent()

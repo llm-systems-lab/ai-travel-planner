@@ -72,7 +72,7 @@ async def test_search_attractions_calls_client() -> None:
 
     assert result == {"features": []}
     client.search_places.assert_awaited_once_with(
-        48.8584, 2.2945, "tourism.attraction", 1000
+        48.8584, 2.2945, ("tourism.attraction",), 1000
     )
 
 
@@ -88,7 +88,7 @@ async def test_search_restaurants_calls_client() -> None:
 
     assert result == {"features": []}
     client.search_places.assert_awaited_once_with(
-        48.8584, 2.2945, "catering.restaurant", 500
+        48.8584, 2.2945, ("catering.restaurant",), 500
     )
 
 

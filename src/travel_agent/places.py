@@ -1,0 +1,273 @@
+"""Deterministic place extraction from Geoapify MCP tool messages.
+
+Mirrors :mod:`travel_agent.hotels`: instead of trusting the LLM's structured
+output for place names, coordinates and categories, the raw Geoapify
+``FeatureCollection`` payloads returned by the Travel Discovery MCP tools are
+parsed here. Only categories that Geoapify actually returned are ever assigned,
+and the canonical category is chosen by semantic specificity rather than by the
+search that happened to return the feature, so the same place is classified
+consistently across search tools. No API or LLM calls are made.
+"""
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
+from travel_agent.schemas import Place
+
+PLACE_SEARCH_TOOLS = ("search_attractions", "search_restaurants", "search_places")
+
+# Outcome of scanning the agent's tool messages for place-search results.
+STATUS_NOT_CALLED = "not_called"  # no place-search tool was invoked
+STATUS_FAILED = "failed"  # place searches ran but returned no usable payload
+STATUS_INVALID = "invalid"  # searches succeeded but no feature was usable
+STATUS_VALID = "valid"  # at least one place was extracted
+
+# Canonical category priority, most identity-defining first. ``entertainment.museum``
+# describes a discrete venue type we deliberately model; ``tourism.attraction`` is a
+# concrete visitor site; ``catering.restaurant`` is frequently an ancillary tag (for
+# example a museum cafe), so it is the weakest signal of a place's identity.
+_CATEGORY_PRIORITY = (
+    MUSEUM_CATEGORY,
+    "tourism.attraction",
+    "catering.restaurant",
+)
+
+_STATUS_NOTES = {
+    STATUS_NOT_CALLED: (
+        "No place searches were performed; using the model's reported places."
+    ),
+    STATUS_FAILED: (
+        "Place searches failed or returned no payload; using the model's "
+        "reported places."
+    ),
+    STATUS_INVALID: (
+        "Place searches returned no usable results; the model's reported "
+        "places were discarded."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class PlaceExtraction:
+    """Deterministic place results plus the status of the place-search attempt."""
+
+    places: list[Place]
+    status: str
+
+
+def normalize_name(name: str) -> str:
+    """Normalize a place name for matching: lowercase, collapsed whitespace."""
+    return " ".join(name.split()).lower()
+
+
+def allows_llm_fallback(status: str) -> bool:
+    """Return True when the model's places may be trusted as a fallback.
+
+    Only a genuinely unavailable search (not invoked, or failed) may fall back
+    to the model's places. Successfully received but unusable results must not.
+    """
+    return status in (STATUS_NOT_CALLED, STATUS_FAILED)
+
+
+def place_status_note(status: str) -> str | None:
+    """Return a note describing a degraded place-research state, if any."""
+    return _STATUS_NOTES.get(status)
+
+
+def _load_json(content: Any) -> Any:
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    try:
+        return json.loads(content)
+    except (TypeError, ValueError):
+        return None
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _canonical_category(categories: list[str]) -> str | None:
+    """Pick a category deterministically from the categories actually present.
+
+    Categories are ordered by semantic specificity (see ``_CATEGORY_PRIORITY``),
+    then any other supported category, then the first category Geoapify
+    returned. A category is never returned unless it is present in the feature,
+    and the search that produced the feature never influences the choice.
+    """
+    present = [category for category in categories if category]
+    if not present:
+        return None
+    for category in _CATEGORY_PRIORITY:
+        if category in present:
+            return category
+    for category in present:
+        if category in SUPPORTED_CATEGORIES:
+            return category
+    return present[0]
+
+
+def _dedupe_key(properties: dict[str, Any], name: str, lat: float, lon: float) -> Any:
+    place_id = properties.get("place_id")
+    if isinstance(place_id, str) and place_id:
+        return place_id
+    return (normalize_name(name), round(lat, 6), round(lon, 6))
+
+
+def _place_from_feature(feature: Any) -> tuple[Place | None, Any]:
+    """Build a :class:`Place` from one Geoapify feature, or ``None`` if unusable."""
+    properties = feature.get("properties") if isinstance(feature, dict) else None
+    if not isinstance(properties, dict):
+        return None, None
+
+    name = properties.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None, None
+
+    lat = _number(properties.get("lat"))
+    lon = _number(properties.get("lon"))
+    if lat is None or lon is None:
+        return None, None
+
+    raw_categories = properties.get("categories")
+    categories = (
+        [item for item in raw_categories if isinstance(item, str)]
+        if isinstance(raw_categories, list)
+        else []
+    )
+    category = _canonical_category(categories)
+    if category is None:
+        return None, None
+
+    place = Place(
+        name=name.strip(),
+        category=category,
+        latitude=lat,
+        longitude=lon,
+        source_categories=categories or None,
+    )
+    return place, _dedupe_key(properties, name.strip(), lat, lon)
+
+
+def _tool_call_index(messages: list[Any]) -> dict[str, str]:
+    """Map ``tool_call_id`` to the tool name from assistant messages."""
+    index: dict[str, str] = {}
+    for message in messages:
+        for call in getattr(message, "tool_calls", None) or []:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id")
+            name = call.get("name")
+            if isinstance(call_id, str) and isinstance(name, str):
+                index[call_id] = name
+    return index
+
+
+def extract_places(messages: list[Any]) -> PlaceExtraction:
+    """Extract Geoapify places and report how the place-search attempt went.
+
+    Only content returned by ``search_attractions``, ``search_restaurants`` and
+    ``search_places`` is read. Names, coordinates and categories come straight
+    from the Geoapify properties; duplicate places across searches are collapsed
+    on a stable identifier (falling back to normalized name plus coordinates);
+    malformed or incomplete features are skipped. The returned status lets the
+    caller distinguish "no search", "failed search", "no usable results" and
+    "valid results".
+    """
+    index = _tool_call_index(messages)
+    outstanding_calls = {
+        call_id for call_id, name in index.items() if name in PLACE_SEARCH_TOOLS
+    }
+
+    places: list[Place] = []
+    seen: set[Any] = set()
+    saw_place_message = False
+    succeeded = 0
+
+    for message in messages:
+        tool_name = getattr(message, "name", None)
+        tool_call_id = getattr(message, "tool_call_id", None)
+        if isinstance(tool_call_id, str) and tool_call_id in index:
+            tool_name = index[tool_call_id]
+        if tool_name not in PLACE_SEARCH_TOOLS:
+            continue
+
+        saw_place_message = True
+        if isinstance(tool_call_id, str):
+            outstanding_calls.discard(tool_call_id)
+
+        data = _load_json(getattr(message, "content", None))
+        features = data.get("features") if isinstance(data, dict) else None
+        if getattr(message, "status", None) == "error" or not isinstance(
+            features, list
+        ):
+            continue
+
+        succeeded += 1
+        for feature in features:
+            place, key = _place_from_feature(feature)
+            if place is None or key in seen:
+                continue
+            seen.add(key)
+            places.append(place)
+
+    called = saw_place_message or any(
+        name in PLACE_SEARCH_TOOLS for name in index.values()
+    )
+    if not called:
+        status = STATUS_NOT_CALLED
+    elif places:
+        status = STATUS_VALID
+    elif succeeded:
+        status = STATUS_INVALID
+    else:
+        # Some place-search calls were made but none produced a usable payload.
+        status = STATUS_FAILED
+
+    return PlaceExtraction(places=places, status=status)
+
+
+def places_from_tool_messages(messages: list[Any]) -> list[Place]:
+    """Return only the extracted places (see :func:`extract_places`)."""
+    return extract_places(messages).places
+
+
+def merge_places(deterministic: list[Place], llm_places: list[Place]) -> list[Place]:
+    """Return authoritative places enriched with matching LLM annotations.
+
+    The deterministic places are authoritative for name, coordinates and
+    category; only the free-text ``description`` and ``rating`` are borrowed
+    from an LLM place matched by normalized name. LLM places that do not match
+    an extracted place are dropped, so the model can never add or relabel a
+    place. When no deterministic places exist, the LLM list is returned as-is.
+    """
+    if not deterministic:
+        return list(llm_places)
+
+    enrichment: dict[str, Place] = {}
+    for place in llm_places:
+        enrichment.setdefault(normalize_name(place.name), place)
+
+    merged: list[Place] = []
+    for place in deterministic:
+        extra = enrichment.get(normalize_name(place.name))
+        if extra is None:
+            merged.append(place)
+            continue
+        merged.append(
+            place.model_copy(
+                update={
+                    "description": place.description or extra.description,
+                    "rating": (
+                        place.rating if place.rating is not None else extra.rating
+                    ),
+                }
+            )
+        )
+    return merged

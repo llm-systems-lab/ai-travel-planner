@@ -1,0 +1,437 @@
+"""Tests for deterministic Geoapify place extraction (no network calls)."""
+
+import json
+from typing import Any
+
+from langchain_core.messages import AIMessage, ToolMessage
+
+from travel_agent.places import (
+    STATUS_FAILED,
+    STATUS_INVALID,
+    STATUS_NOT_CALLED,
+    STATUS_VALID,
+    allows_llm_fallback,
+    extract_places,
+    merge_places,
+    normalize_name,
+    place_status_note,
+    places_from_tool_messages,
+)
+from travel_agent.schemas import Place
+
+
+def _ai_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
+    )
+
+
+def _tool(name: str, payload: Any, call_id: str) -> ToolMessage:
+    return ToolMessage(content=json.dumps(payload), tool_call_id=call_id, name=name)
+
+
+def _feature(
+    name: Any,
+    *,
+    lat: Any = 51.5,
+    lon: Any = -0.1,
+    categories: Any = None,
+    place_id: Any = None,
+) -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "name": name,
+        "lat": lat,
+        "lon": lon,
+        "categories": list(categories or []),
+    }
+    if place_id is not None:
+        properties["place_id"] = place_id
+    return {"type": "Feature", "properties": properties}
+
+
+def _collection(*features: Any) -> dict[str, Any]:
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+def test_museum_search_assigns_museum_category() -> None:
+    messages = [
+        _ai_call(
+            "search_places",
+            {"categories": ["entertainment.museum"], "radius": 1000},
+            "c1",
+        ),
+        _tool(
+            "search_places",
+            _collection(
+                _feature(
+                    "Kirkaldy Testing Museum",
+                    categories=["entertainment.museum"],
+                    place_id="p1",
+                )
+            ),
+            "c1",
+        ),
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert len(places) == 1
+    assert places[0].category == "entertainment.museum"
+    assert places[0].source_categories == ["entertainment.museum"]
+
+
+def test_museum_beats_restaurant_regardless_of_search_tool() -> None:
+    both = _collection(
+        _feature(
+            "Dual Museum",
+            categories=["entertainment.museum", "catering.restaurant"],
+            place_id="p1",
+        )
+    )
+    searches = [
+        ("search_restaurants", {}),
+        ("search_attractions", {}),
+        ("search_places", {"categories": ["entertainment.museum"]}),
+        ("search_places", {"categories": ["catering.restaurant"]}),
+    ]
+
+    for tool_name, args in searches:
+        messages = [_ai_call(tool_name, args, "c1"), _tool(tool_name, both, "c1")]
+        assert places_from_tool_messages(messages)[0].category == (
+            "entertainment.museum"
+        )
+
+
+def test_attraction_beats_restaurant_when_both_present() -> None:
+    feature = _collection(
+        _feature(
+            "Riverside Bistro and Landmark",
+            categories=["catering.restaurant", "tourism.attraction"],
+            place_id="p1",
+        )
+    )
+    messages = [
+        _ai_call("search_places", {"categories": ["catering.restaurant"]}, "c1"),
+        _tool("search_places", feature, "c1"),
+    ]
+
+    assert places_from_tool_messages(messages)[0].category == "tourism.attraction"
+
+
+def test_category_is_consistent_across_search_tools() -> None:
+    feature = _collection(
+        _feature(
+            "Dual Museum",
+            categories=["catering.restaurant", "entertainment.museum"],
+            place_id="p1",
+        )
+    )
+    searches = [
+        ("search_restaurants", {}),
+        ("search_attractions", {}),
+        ("search_places", {"categories": ["catering.restaurant"]}),
+    ]
+
+    categories = {
+        places_from_tool_messages(
+            [_ai_call(tool_name, args, "c1"), _tool(tool_name, feature, "c1")]
+        )[0].category
+        for tool_name, args in searches
+    }
+
+    assert categories == {"entertainment.museum"}
+
+
+def test_requested_category_absent_from_payload_is_never_assigned() -> None:
+    messages = [
+        _ai_call("search_restaurants", {}, "c1"),
+        _tool(
+            "search_restaurants",
+            _collection(
+                _feature(
+                    "Kirkaldy Testing Museum",
+                    categories=["entertainment.museum"],
+                    place_id="p1",
+                )
+            ),
+            "c1",
+        ),
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert places[0].category == "entertainment.museum"
+    assert places[0].category != "catering.restaurant"
+
+
+def test_restaurant_feature_gets_restaurant_category() -> None:
+    messages = [
+        _ai_call("search_restaurants", {}, "c1"),
+        _tool(
+            "search_restaurants",
+            _collection(
+                _feature("Lemonia", categories=["catering.restaurant"], place_id="r1")
+            ),
+            "c1",
+        ),
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert places[0].category == "catering.restaurant"
+
+
+def test_unsupported_raw_category_is_preserved_as_fallback() -> None:
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool(
+            "search_attractions",
+            _collection(
+                _feature(
+                    "Sculpture",
+                    categories=["tourism.attraction.artwork"],
+                    place_id="a1",
+                )
+            ),
+            "c1",
+        ),
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert places[0].category == "tourism.attraction.artwork"
+    assert places[0].source_categories == ["tourism.attraction.artwork"]
+
+
+def test_missing_coordinates_are_skipped() -> None:
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool(
+            "search_attractions",
+            _collection(
+                _feature("No Coords", lat=None, categories=["tourism.attraction"])
+            ),
+            "c1",
+        ),
+    ]
+
+    assert places_from_tool_messages(messages) == []
+
+
+def test_malformed_features_are_skipped() -> None:
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool(
+            "search_attractions",
+            {
+                "features": [
+                    "not-a-dict",
+                    {"properties": None},
+                    _feature(None, categories=["tourism.attraction"]),
+                    _feature("", categories=["tourism.attraction"]),
+                    _feature("No Category", categories=[]),
+                ]
+            },
+            "c1",
+        ),
+    ]
+
+    assert places_from_tool_messages(messages) == []
+
+
+def test_duplicate_places_are_deduplicated_by_place_id() -> None:
+    feature = _feature(
+        "Tower of London", categories=["tourism.attraction"], place_id="p1"
+    )
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool("search_attractions", _collection(feature), "c1"),
+        _ai_call("search_places", {"categories": ["entertainment.museum"]}, "c2"),
+        _tool("search_places", _collection(feature), "c2"),
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert len(places) == 1
+
+
+def test_duplicate_places_are_deduplicated_without_place_id() -> None:
+    feature = _feature("Tower of London", categories=["tourism.attraction"])
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool("search_attractions", _collection(feature), "c1"),
+        _ai_call("search_places", {"categories": ["entertainment.museum"]}, "c2"),
+        _tool("search_places", _collection(feature), "c2"),
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert len(places) == 1
+
+
+def test_non_place_tool_features_are_ignored() -> None:
+    feature = _feature("Paris", categories=["tourism.attraction"])
+    messages = [
+        _ai_call("geocode", {"address": "Paris"}, "c1"),
+        _tool("geocode", _collection(feature), "c1"),
+    ]
+
+    assert places_from_tool_messages(messages) == []
+
+
+def test_tool_message_name_is_used_without_assistant_index() -> None:
+    messages = [
+        _tool(
+            "search_restaurants",
+            _collection(_feature("Poppies", categories=["catering.restaurant"])),
+            "c1",
+        )
+    ]
+
+    places = places_from_tool_messages(messages)
+
+    assert places[0].category == "catering.restaurant"
+
+
+def test_no_usable_payload_returns_empty() -> None:
+    assert places_from_tool_messages([]) == []
+    assert places_from_tool_messages([_tool("search_places", {"foo": 1}, "c1")]) == []
+
+
+def test_extract_places_status_not_called() -> None:
+    assert extract_places([]).status == STATUS_NOT_CALLED
+    geocode = [_tool("geocode", _collection(_feature("Paris")), "c1")]
+    assert extract_places(geocode).status == STATUS_NOT_CALLED
+
+
+def test_extract_places_status_failed() -> None:
+    error_message = ToolMessage(
+        content="search failed",
+        tool_call_id="c1",
+        name="search_attractions",
+        status="error",
+    )
+    messages = [_ai_call("search_attractions", {}, "c1"), error_message]
+    assert extract_places(messages).status == STATUS_FAILED
+
+    not_json = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool("search_attractions", {}, "c1"),
+    ]
+    assert extract_places(not_json).status == STATUS_FAILED
+
+    no_message = [_ai_call("search_attractions", {}, "c1")]
+    assert extract_places(no_message).status == STATUS_FAILED
+
+
+def test_extract_places_status_invalid() -> None:
+    empty = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool("search_attractions", _collection(), "c1"),
+    ]
+    assert extract_places(empty).status == STATUS_INVALID
+
+    unusable = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool(
+            "search_attractions", _collection(_feature("No Cat", categories=[])), "c1"
+        ),
+    ]
+    extraction = extract_places(unusable)
+
+    assert extraction.status == STATUS_INVALID
+    assert extraction.places == []
+
+
+def test_extract_places_status_valid() -> None:
+    messages = [
+        _ai_call("search_restaurants", {}, "c1"),
+        _tool(
+            "search_restaurants",
+            _collection(_feature("Lemonia", categories=["catering.restaurant"])),
+            "c1",
+        ),
+    ]
+
+    extraction = extract_places(messages)
+
+    assert extraction.status == STATUS_VALID
+    assert len(extraction.places) == 1
+
+
+def test_allows_llm_fallback_only_when_search_unavailable() -> None:
+    assert allows_llm_fallback(STATUS_NOT_CALLED)
+    assert allows_llm_fallback(STATUS_FAILED)
+    assert not allows_llm_fallback(STATUS_INVALID)
+    assert not allows_llm_fallback(STATUS_VALID)
+
+
+def test_place_status_note_covers_degraded_states() -> None:
+    assert place_status_note(STATUS_VALID) is None
+    assert place_status_note(STATUS_INVALID)
+    assert place_status_note(STATUS_NOT_CALLED)
+
+
+def _place(
+    name: str,
+    category: str,
+    *,
+    lat: float = 1.0,
+    lon: float = 2.0,
+    description: str | None = None,
+    rating: float | None = None,
+) -> Place:
+    return Place(
+        name=name,
+        category=category,
+        latitude=lat,
+        longitude=lon,
+        description=description,
+        rating=rating,
+    )
+
+
+def test_merge_places_keeps_deterministic_fields_and_enriches_annotations() -> None:
+    deterministic = [
+        _place("Kirkaldy Testing Museum", "entertainment.museum", lat=51.5, lon=-0.1)
+    ]
+    llm = [
+        _place(
+            "Kirkaldy Testing Museum",
+            "catering.restaurant",
+            lat=9.9,
+            lon=9.9,
+            description="A small engineering museum",
+            rating=4.4,
+        )
+    ]
+
+    merged = merge_places(deterministic, llm)
+
+    assert len(merged) == 1
+    assert merged[0].category == "entertainment.museum"
+    assert (merged[0].latitude, merged[0].longitude) == (51.5, -0.1)
+    assert merged[0].description == "A small engineering museum"
+    assert merged[0].rating == 4.4
+
+
+def test_merge_places_drops_unmatched_llm_places() -> None:
+    deterministic = [_place("Real Museum", "entertainment.museum")]
+    llm = [_place("Invented Ghost Place", "tourism.attraction")]
+
+    merged = merge_places(deterministic, llm)
+
+    assert [place.name for place in merged] == ["Real Museum"]
+
+
+def test_merge_places_falls_back_to_llm_when_none_extracted() -> None:
+    llm = [_place("Only From Model", "tourism.attraction")]
+
+    merged = merge_places([], llm)
+
+    assert [place.name for place in merged] == ["Only From Model"]
+
+
+def test_normalize_name_collapses_and_lowercases() -> None:
+    assert normalize_name("  Tower   of London ") == "tower of london"

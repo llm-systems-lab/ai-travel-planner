@@ -28,6 +28,7 @@ def activity(
     end_time: str | None = None,
     category: str = "tourism.attraction",
     travel: int | None = None,
+    meal: str | None = None,
 ) -> ItineraryActivity:
     return ItineraryActivity(
         name=name,
@@ -35,6 +36,7 @@ def activity(
         time=time,
         end_time=end_time,
         travel_duration_minutes=travel,
+        meal_period=meal,
     )
 
 
@@ -65,7 +67,8 @@ def test_validate_represents_every_trip_date() -> None:
         date(2026, 12, 16),
         date(2026, 12, 17),
     ]
-    assert len(notes) == 3
+    assert len([note for note in notes if "No activities were planned" in note]) == 3
+    assert any("No flight options were found" in note for note in notes)
 
 
 def test_validate_drops_days_outside_trip() -> None:
@@ -199,8 +202,8 @@ def test_validate_accounts_for_travel_time() -> None:
             date=date(2026, 12, 16),
             title="Day 2",
             activities=[
-                activity("Museum", time="09:00", end_time="10:00", travel=30),
-                activity("Gallery", time="10:10", end_time="11:00"),
+                activity("Museum", time="09:00", end_time="10:00"),
+                activity("Gallery", time="10:10", end_time="11:00", travel=30),
             ],
         )
     ]
@@ -208,6 +211,23 @@ def test_validate_accounts_for_travel_time() -> None:
     _, _, issues = validate_itinerary(days, make_request())
 
     assert any("overlaps" in issue for issue in issues)
+
+
+def test_validate_travel_time_is_ignored_without_duration() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("Museum", time="09:00", end_time="10:00"),
+                activity("Gallery", time="10:10", end_time="11:00"),
+            ],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
 
 
 def test_validate_enforces_arrival_time() -> None:
@@ -356,3 +376,544 @@ def test_finalize_drops_accommodation_entries() -> None:
     names = [item.name for day in finalized for item in day.activities]
     assert names == ["Tower of London"]
     assert any("accommodation" in note.lower() for note in notes)
+
+
+def test_validate_requires_meal_period_for_restaurants() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Lemonia",
+                    time="12:00",
+                    end_time="13:00",
+                    category="catering.restaurant",
+                )
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert any("meal period" in issue for issue in issues)
+
+    finalized, fallback_notes = finalize_itinerary(validated, make_request())
+    assert [item.name for day in finalized for item in day.activities] == []
+    assert any("meal period" in note for note in fallback_notes)
+
+
+def test_validate_rejects_duplicate_meal_periods() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Lunch A",
+                    time="12:00",
+                    end_time="13:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                ),
+                activity(
+                    "Lunch B",
+                    time="13:30",
+                    end_time="14:30",
+                    category="catering.restaurant",
+                    meal="lunch",
+                ),
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert any("duplicates the lunch meal" in issue for issue in issues)
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    names = [item.name for day in finalized for item in day.activities]
+    assert names == ["Lunch A"]
+
+
+def test_validate_allows_one_restaurant_per_meal_period() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Breakfast Place",
+                    time="08:00",
+                    end_time="09:00",
+                    category="catering.restaurant",
+                    meal="breakfast",
+                ),
+                activity(
+                    "Lunch Place",
+                    time="12:00",
+                    end_time="13:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                ),
+                activity(
+                    "Dinner Place",
+                    time="19:00",
+                    end_time="20:00",
+                    category="catering.restaurant",
+                    meal="dinner",
+                ),
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    names = [item.name for day in finalized for item in day.activities]
+    assert names == ["Breakfast Place", "Lunch Place", "Dinner Place"]
+
+
+def test_validate_ignores_meal_period_on_non_restaurant() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Museum",
+                    time="09:00",
+                    end_time="10:00",
+                    category="entertainment.museum",
+                    meal="lunch",
+                )
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    assert [item.name for day in finalized for item in day.activities] == ["Museum"]
+
+
+def make_flight(
+    *,
+    arrival_day: int = 15,
+    arrival_hour: int = 9,
+    departure_day: int = 17,
+    departure_hour: int = 18,
+) -> FlightOption:
+    return FlightOption(
+        airline="LOT",
+        departure_airport="WAW",
+        arrival_airport="LHR",
+        departure_at=datetime(2026, 12, departure_day, departure_hour, 0),
+        arrival_at=datetime(2026, 12, arrival_day, arrival_hour, 0),
+        duration_minutes=180,
+        stops=0,
+        price=1,
+        currency="PLN",
+    )
+
+
+def test_validate_no_flights_notes_and_conservative_days() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[
+                activity("Tower of London", time="15:00", end_time="17:00"),
+                activity("British Museum", time="17:30", end_time="18:30"),
+            ],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Gallery", time="12:00", end_time="13:00")],
+        ),
+    ]
+
+    validated, notes, issues = validate_itinerary(days, make_request())
+
+    assert any("No flight options were found" in note for note in notes)
+    assert any("extra activity" in issue for issue in issues)
+    assert any("kept free" in issue for issue in issues)
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    arrival = next(day for day in finalized if day.date == date(2026, 12, 15))
+    departure = next(day for day in finalized if day.date == date(2026, 12, 17))
+    assert [item.name for item in arrival.activities] == ["Tower of London"]
+    assert departure.activities == []
+
+
+def test_arrival_day_unknown_allows_single_late_activity() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[activity("Museum", time="15:00", end_time="16:00")],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+    finalized, _ = finalize_itinerary(validated, make_request())
+    assert [item.name for day in finalized for item in day.activities] == ["Museum"]
+
+
+def test_arrival_day_unknown_rejects_early_activity() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[activity("Museum", time="10:00", end_time="11:00")],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert any("arrival day allows only a later activity" in issue for issue in issues)
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    assert [item.name for day in finalized for item in day.activities] == []
+
+
+def test_arrival_day_unknown_rejects_second_activity() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[
+                activity("First", time="15:00", end_time="16:00"),
+                activity("Second", time="17:00", end_time="18:00"),
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert any("extra activity" in issue for issue in issues)
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    assert [item.name for day in finalized for item in day.activities] == ["First"]
+
+
+def test_return_day_unknown_keeps_day_free() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Gallery", time="12:00", end_time="13:00")],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert any("kept free" in issue for issue in issues)
+
+    finalized, _ = finalize_itinerary(validated, make_request())
+    assert all(day.activities == [] for day in finalized)
+
+
+def test_flight_options_missing_arrival_time_note() -> None:
+    flights = [make_flight(arrival_day=16)]
+
+    _, notes, _ = validate_itinerary([], make_request(), flights)
+
+    assert any("no outbound arrival time is known" in note for note in notes)
+
+
+def test_flight_options_missing_departure_time_note() -> None:
+    flights = [make_flight(departure_day=16)]
+
+    _, notes, _ = validate_itinerary([], make_request(), flights)
+
+    assert any("no return departure time is known" in note for note in notes)
+
+
+def test_known_flight_times_skip_conservative_rules() -> None:
+    flights = [make_flight(arrival_hour=8, departure_hour=20)]
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[activity("Museum", time="09:30", end_time="11:00")],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Gallery", time="12:00", end_time="13:00")],
+        ),
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request(), flights)
+
+    assert not any("kept free" in issue for issue in issues)
+    assert not any("arrival day allows" in issue for issue in issues)
+    assert issues == []
+
+
+def test_intermediate_days_unaffected_by_unknown_times() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="11:00", end_time="12:00"),
+                activity("C", time="14:00", end_time="15:00"),
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+    finalized, _ = finalize_itinerary(validated, make_request())
+    day = next(day for day in finalized if day.date == date(2026, 12, 16))
+    assert [item.name for item in day.activities] == ["A", "B", "C"]
+
+
+def _gap_request(pace: str) -> TravelRequest:
+    return make_request().model_copy(update={"travel_pace": pace})
+
+
+def test_validate_flags_large_unexplained_gap() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="15:00", end_time="16:00"),
+            ],
+        )
+    ]
+
+    validated, _, issues = validate_itinerary(days, make_request())
+
+    assert any("gap" in issue for issue in issues)
+    # The activity is kept (soft warning, not dropped).
+    day = next(day for day in validated if day.date == date(2026, 12, 16))
+    assert [item.name for item in day.activities] == ["A", "B"]
+
+
+def test_finalize_does_not_drop_activity_for_gap_warning() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="15:00", end_time="16:00"),
+            ],
+        )
+    ]
+
+    finalized, notes = finalize_itinerary(days, make_request())
+
+    day = next(day for day in finalized if day.date == date(2026, 12, 16))
+    assert [item.name for item in day.activities] == ["A", "B"]
+    assert not any("gap" in note for note in notes)
+
+
+def test_validate_does_not_flag_reasonable_gap() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="11:00", end_time="12:00"),
+            ],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+
+
+def test_validate_ignores_gaps_around_meals() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Breakfast",
+                    time="08:00",
+                    end_time="09:00",
+                    category="catering.restaurant",
+                    meal="breakfast",
+                ),
+                activity(
+                    "Lunch",
+                    time="13:00",
+                    end_time="14:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                ),
+                activity(
+                    "Dinner",
+                    time="20:00",
+                    end_time="21:00",
+                    category="catering.restaurant",
+                    meal="dinner",
+                ),
+            ],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+
+
+def test_validate_gap_accounts_for_travel_time() -> None:
+    within = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="14:00", end_time="15:00", travel=120),
+            ],
+        )
+    ]
+    beyond = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="14:00", end_time="15:00"),
+            ],
+        )
+    ]
+
+    _, _, within_issues = validate_itinerary(within, make_request())
+    _, _, beyond_issues = validate_itinerary(beyond, make_request())
+
+    assert within_issues == []
+    assert any("gap" in issue for issue in beyond_issues)
+
+
+def test_gap_threshold_is_pace_aware() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="13:20", end_time="14:20"),
+            ],
+        )
+    ]
+
+    _, _, packed_issues = validate_itinerary(days, _gap_request("packed"))
+    _, _, moderate_issues = validate_itinerary(days, _gap_request("moderate"))
+    _, _, relaxed_issues = validate_itinerary(days, _gap_request("relaxed"))
+
+    assert any("gap" in issue for issue in packed_issues)
+    assert any("gap" in issue for issue in moderate_issues)
+    assert relaxed_issues == []
+
+
+def test_validate_allows_restaurant_within_meal_window() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Lunch Place",
+                    time="13:00",
+                    end_time="14:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                )
+            ],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request())
+
+    assert issues == []
+
+
+def test_validate_flags_restaurant_outside_meal_window() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "Late Lunch",
+                    time="16:00",
+                    end_time="17:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                )
+            ],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request())
+
+    assert any("outside" in issue and "lunch" in issue for issue in issues)
+
+
+def test_validate_flags_restaurant_walking_transfer_conflict() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("Museum", time="09:00", end_time="12:30"),
+                activity(
+                    "Lunch",
+                    time="13:00",
+                    end_time="14:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                    travel=60,
+                ),
+            ],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request())
+
+    assert any("walk from 'Museum'" in issue for issue in issues)
+
+
+def test_finalize_excludes_unresolved_out_of_window_restaurant() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("Museum", time="09:00", end_time="10:00"),
+                activity(
+                    "Late Lunch",
+                    time="16:00",
+                    end_time="17:00",
+                    category="catering.restaurant",
+                    meal="lunch",
+                ),
+            ],
+        )
+    ]
+
+    finalized, notes = finalize_itinerary(days, make_request())
+
+    day = next(day for day in finalized if day.date == date(2026, 12, 16))
+    assert [item.name for item in day.activities] == ["Museum"]
+    assert any("Late Lunch" in note and "outside" in note for note in notes)
