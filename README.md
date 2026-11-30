@@ -35,6 +35,8 @@ servers.
 - **Coordinate provenance** so GPS points that came from the model (rather than Geoapify)
   are not presented as verified routes.
 - **Telegram delivery** with message-length splitting.
+- **REST API** exposing `POST /api/v1/trips` to run the workflow and return a `TravelPlan`,
+  plus `GET /health`.
 - **Structured, validated domain models** and safe application-level HTTP logging
   (no secrets, no full URLs).
 
@@ -108,7 +110,7 @@ servers run as separate subprocesses using stdio transport.
 ```text
 src/travel_agent/
     agents/            transport.py, destination.py, itinerary.py
-    api/               HTTP API package (no routers wired yet)
+    api/               routes.py (POST /api/v1/trips)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
     integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
     mcp_client/        client.py  (async stdio MCP client)
@@ -187,19 +189,54 @@ Component smoke tests are also available under `scripts/` (for example
 `transport_agent_smoke_test.py`, `destination_agent_smoke_test.py`,
 `itinerary_agent_smoke_test.py`, and per-MCP-server scripts).
 
-## API documentation (Swagger)
+## API
 
-FastAPI serves interactive API documentation automatically:
+FastAPI serves the REST API and interactive documentation automatically:
 
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - OpenAPI schema: `http://127.0.0.1:8000/openapi.json`
 
-The current HTTP surface exposes a single endpoint, `GET /health`. The planning workflow
-is not yet exposed as an HTTP route and is invoked programmatically (see below).
+Two routes are available:
 
-## Example: running a plan
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Liveness probe. Returns `{"status": "ok"}`. |
+| `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` and return a `TravelPlan`. |
 
-The `TravelRequest` schema (`src/travel_agent/schemas.py`) is the input. Example JSON body:
+### `POST /api/v1/trips`
+
+- **Method / path:** `POST /api/v1/trips`
+- **Content type:** `application/json`
+- **Body:** a [`TravelRequest`](src/travel_agent/schemas.py) (`origin`, `destination`,
+  `departure_date`, `return_date`, `adults`, and optional fields).
+- **Response:** `200 OK` with the generated [`TravelPlan`](src/travel_agent/schemas.py)
+  as JSON.
+- **Errors:** `422 Unprocessable Entity` for an invalid request body; `502 Bad Gateway`
+  when the workflow could not produce a usable plan (a generic message is returned and
+  internal errors are not exposed).
+
+The endpoint invokes the existing LangGraph workflow asynchronously. The workflow's
+`notify_user` node is responsible for Telegram delivery, so the endpoint never sends a
+notification of its own. Planning runs synchronously within the request and can take a
+while because it performs live flight, hotel, place, weather, and routing research.
+
+#### Example `curl` (Warsaw to London, December 15-18 2026, one adult)
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/trips \
+  -H "Content-Type: application/json" \
+  -d '{
+    "origin": "Warsaw, Poland",
+    "destination": "London, United Kingdom",
+    "departure_date": "2026-12-15",
+    "return_date": "2026-12-18",
+    "adults": 1,
+    "interests": ["history", "architecture", "museums", "local food"],
+    "travel_pace": "moderate"
+  }'
+```
+
+#### Request body (`TravelRequest`)
 
 ```json
 {
@@ -207,7 +244,7 @@ The `TravelRequest` schema (`src/travel_agent/schemas.py`) is the input. Example
   "destination": "London, United Kingdom",
   "departure_date": "2026-12-15",
   "return_date": "2026-12-18",
-  "adults": 2,
+  "adults": 1,
   "children_ages": [],
   "total_budget": 4000,
   "currency": "EUR",
@@ -219,7 +256,38 @@ The `TravelRequest` schema (`src/travel_agent/schemas.py`) is the input. Example
 }
 ```
 
-Invoke the compiled workflow directly:
+#### Response body (`TravelPlan`)
+
+The response mirrors `TravelPlan`. Lists may be empty or partial depending on what the
+providers returned:
+
+```json
+{
+  "request": { "...": "the request as submitted" },
+  "flight_options": [],
+  "hotel_options": [],
+  "weather": null,
+  "places": [],
+  "itinerary": [],
+  "estimated_total_cost": null,
+  "currency": "EUR",
+  "notes": ["..."]
+}
+```
+
+#### Error responses
+
+```json
+{ "detail": "Travel planning failed. Please try again later." }
+```
+
+- `422`: the request body failed validation (for example a missing required field, or a
+  `return_date` that is not later than `departure_date`).
+- `502`: the workflow raised an error or produced no usable plan.
+
+#### Running the workflow directly
+
+The compiled workflow is also invocable in Python:
 
 ```python
 import asyncio
@@ -235,7 +303,7 @@ async def main() -> None:
         destination="London, United Kingdom",
         departure_date="2026-12-15",
         return_date="2026-12-18",
-        adults=2,
+        adults=1,
         interests=["history", "architecture", "museums", "local food"],
         travel_pace="moderate",
     )
@@ -280,9 +348,9 @@ external API calls.
 
 Confirmed by the current implementation:
 
-- **No HTTP planning endpoint yet.** The FastAPI app only exposes `GET /health` (plus
-  Swagger/OpenAPI); the workflow is executed programmatically or through the smoke
-  scripts.
+- **Planning is synchronous and long-running.** `POST /api/v1/trips` runs the whole
+  workflow inside the request, so a single call can take a while and there is no
+  background job, queue, or progress endpoint.
 - **No durability/persistence.** Although `langgraph-checkpoint-postgres` is a declared
   dependency, `build_graph()` does not attach a checkpointer, so workflow state is not
   persisted.
