@@ -14,7 +14,7 @@ import os
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from mcp import StdioServerParameters
 
@@ -26,9 +26,12 @@ from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_ag
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
 from travel_agent.hotels import hotels_from_tool_messages
 from travel_agent.hotels import rank_hotels as _rank_hotels
+from travel_agent.itinerary import finalize_itinerary, validate_itinerary
 from travel_agent.mcp_client import MCPClient
 from travel_agent.schemas import (
     HotelOption,
+    ItineraryActivity,
+    ItineraryDay,
     Place,
     TravelPlan,
     TravelRequest,
@@ -44,6 +47,7 @@ NOTIFICATION_SERVER_MODULE = "travel_agent.mcp_servers.travel_notification.serve
 
 MAX_PLACES_IN_PROMPT = 15
 MAX_ITINERARY_ATTEMPTS = 3
+MAX_ITINERARY_CORRECTIONS = 2
 MAX_RETRY_DELAY_SECONDS = 60.0
 _RETRY_DELAY_PATTERN = re.compile(
     r"retry[^0-9]*([0-9]+(?:\.[0-9]+)?)\s*s", re.IGNORECASE
@@ -61,9 +65,13 @@ def _transport_prompt(request: TravelRequest) -> str:
 
 
 def _destination_prompt(request: TravelRequest) -> str:
+    interests = ", ".join(request.interests) if request.interests else "none specified"
     return (
         "Research the destination for this trip.\n\n"
         f"Travel request:\n{request.model_dump_json(indent=2)}\n\n"
+        f"The traveller's interests are: {interests}. Use them to decide which "
+        "attractions, museums, historic buildings, landmarks and restaurants to "
+        "search for, and to select the most relevant places.\n\n"
         "Resolve the destination coordinates, then find attractions and "
         "restaurants and retrieve the weather forecast for the travel dates. "
         "Use only the available tools and report only what they return."
@@ -132,37 +140,87 @@ def _weather_summary(
     return {"timezone": weather.timezone, "days": days}
 
 
+_ARTWORK_CATEGORY = "tourism.attraction.artwork"
+_ARTWORK_WORDS = (
+    "sculpture",
+    "memorial",
+    "statue",
+    "monument",
+    "artwork",
+    "art installation",
+    "fountain",
+)
+
+
+def _interest_terms(interests: list[str]) -> list[str]:
+    """Normalize interests into lowercase, non-empty search terms."""
+    return [term.strip().lower() for term in interests if term.strip()]
+
+
+def _matches_interest(place: Place, terms: list[str]) -> bool:
+    """Return True when the place text contains any interest term."""
+    if not terms:
+        return False
+    text = f"{place.name} {place.category} {place.description or ''}".lower()
+    return any(term in text for term in terms)
+
+
+def _is_generic_artwork(place: Place) -> bool:
+    """Return True for generic artworks, sculptures and memorials."""
+    if place.category.lower() == _ARTWORK_CATEGORY:
+        return True
+    text = f"{place.name} {place.description or ''}".lower()
+    return any(word in text for word in _ARTWORK_WORDS)
+
+
+def _relevance_rank(place: Place, terms: list[str]) -> tuple[int, float]:
+    """Rank key: interest matches first, generic artworks last, rating second."""
+    if _matches_interest(place, terms):
+        tier = 0
+    elif _is_generic_artwork(place):
+        tier = 2
+    else:
+        tier = 1
+    return tier, -(place.rating or 0.0)
+
+
 def _select_places(
     places: list[Place], interests: list[str], limit: int = MAX_PLACES_IN_PROMPT
 ) -> list[Place]:
-    """Pick a limited, varied set of places, preferring interest matches."""
-    if len(places) <= limit:
-        return list(places)
+    """Rank places by interest relevance, then rating, preserving diversity.
 
-    interest_terms = [term.lower() for term in interests]
+    Ranking is always applied, regardless of how many places were returned.
+    Interest matches come first, generic artworks and memorials are pushed to
+    the end unless they match an interest, and rating breaks ties. One place per
+    category is taken first so the result stays varied, then the remaining
+    places fill the limit in ranked order.
+    """
+    if not places:
+        return []
 
-    def matches_interest(place: Place) -> bool:
-        text = f"{place.name} {place.category} {place.description or ''}".lower()
-        return any(term in text for term in interest_terms)
-
-    ranked = sorted(
-        places,
-        key=lambda place: (not matches_interest(place), -(place.rating or 0.0)),
-    )
+    terms = _interest_terms(interests)
+    ranked = sorted(places, key=lambda place: _relevance_rank(place, terms))
 
     selected: list[Place] = []
+    chosen: set[int] = set()
     seen_categories: set[str] = set()
-    for place in ranked:
-        if place.category not in seen_categories:
-            selected.append(place)
-            seen_categories.add(place.category)
-            if len(selected) >= limit:
-                return selected
-    for place in ranked:
-        if place not in selected:
-            selected.append(place)
-            if len(selected) >= limit:
-                break
+    for position, place in enumerate(ranked):
+        if len(selected) >= limit:
+            return selected
+        if _is_generic_artwork(place) and not _matches_interest(place, terms):
+            continue
+        if place.category in seen_categories:
+            continue
+        selected.append(place)
+        chosen.add(position)
+        seen_categories.add(place.category)
+
+    for position, place in enumerate(ranked):
+        if len(selected) >= limit:
+            break
+        if position in chosen:
+            continue
+        selected.append(place)
     return selected
 
 
@@ -178,6 +236,19 @@ def _itinerary_prompt(state: TravelState) -> str:
         ],
     }
 
+    flights = state.get("flight_options", [])
+    if flights:
+        payload["flights"] = [
+            {
+                "airline": option.airline,
+                "departure_airport": option.departure_airport,
+                "arrival_airport": option.arrival_airport,
+                "departure_at": option.departure_at.isoformat(),
+                "arrival_at": option.arrival_at.isoformat(),
+            }
+            for option in flights[:4]
+        ]
+
     weather = state.get("weather")
     if weather is not None:
         weather_payload = _weather_summary(weather, request)
@@ -185,10 +256,28 @@ def _itinerary_prompt(state: TravelState) -> str:
             payload["weather"] = weather_payload
 
     return (
-        "Build a day-by-day itinerary from this research.\n\n"
+        "Build a day-by-day itinerary from this research. Give every activity "
+        "an explicit start (`time`) and end (`end_time`) in HH:MM.\n\n"
         f"{json.dumps(payload, indent=2)}\n\n"
         "Use the geography tools to evaluate distances and travel times between "
-        "the planned activities. Do not invent any values."
+        "consecutive activities. Do not invent any values."
+    )
+
+
+def _correction_prompt(
+    state: TravelState, days: list[ItineraryDay], issues: list[str]
+) -> str:
+    """Ask the agent to fix a validated-but-invalid itinerary."""
+    payload = {
+        "trip": _request_summary(state["request"]),
+        "itinerary": [day.model_dump(mode="json") for day in days],
+        "issues": issues,
+    }
+    return (
+        "The itinerary below failed validation. Fix the listed issues and "
+        "return a corrected itinerary with one day per trip date and both "
+        "start (`time`) and end (`end_time`) times for every activity.\n\n"
+        f"{json.dumps(payload, indent=2)}"
     )
 
 
@@ -339,6 +428,263 @@ async def _invoke_itinerary_agent(agent: Any, prompt: str) -> Any:
     raise RuntimeError("Itinerary Agent retry loop exited unexpectedly.")
 
 
+def _geography_server_params() -> StdioServerParameters:
+    return StdioServerParameters(
+        command="uv",
+        args=[
+            "run",
+            "--project",
+            str(PROJECT_ROOT),
+            "python",
+            "-m",
+            "travel_agent.mcp_servers.travel_geography.server",
+        ],
+        env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+    )
+
+
+def _content_text(result: Any) -> str:
+    for item in getattr(result, "content", None) or []:
+        text = getattr(item, "text", None)
+        if isinstance(text, str):
+            return text
+    return ""
+
+
+def _has_coordinates(activity: ItineraryActivity) -> bool:
+    """Return True when the activity carries both latitude and longitude."""
+    return activity.latitude is not None and activity.longitude is not None
+
+
+def _normalize_name(name: str) -> str:
+    """Normalize a place name for matching: lowercase, collapsed whitespace."""
+    return " ".join(name.split()).lower()
+
+
+def _backfill_activity_coordinates(
+    days: list[ItineraryDay], places: list[Place]
+) -> tuple[list[ItineraryDay], list[str]]:
+    """Populate activity coordinates from matching research places.
+
+    Activities are matched to places by normalized (case-insensitive,
+    whitespace-collapsed) name. Existing coordinates are preserved; activities
+    that cannot be matched keep empty coordinates and are reported in the notes.
+    No coordinates are invented.
+    """
+    notes: list[str] = []
+    by_name: dict[str, Place] = {}
+    for place in places:
+        by_name.setdefault(_normalize_name(place.name), place)
+
+    updated: list[ItineraryDay] = []
+    for day in days:
+        activities: list[ItineraryActivity] = []
+        for activity in day.activities:
+            if _has_coordinates(activity):
+                activities.append(activity)
+                continue
+            match = by_name.get(_normalize_name(activity.name))
+            if match is None:
+                notes.append(
+                    f"No research place matched activity '{activity.name}' on "
+                    f"{day.date}; coordinates were left empty."
+                )
+                activities.append(activity)
+                continue
+            activities.append(
+                activity.model_copy(
+                    update={
+                        "latitude": match.latitude,
+                        "longitude": match.longitude,
+                    }
+                )
+            )
+        updated.append(day.model_copy(update={"activities": activities}))
+    return updated, notes
+
+
+_ROUTE_STATUS_PHRASES = (
+    "distance matrix",
+    "direction tool",
+    "directions tool",
+    "routing tool",
+    "route tool",
+)
+
+
+def _is_route_status_note(note: str) -> bool:
+    """Return True for model notes that describe whether routing tools ran.
+
+    Route status is reported deterministically by :func:`_apply_routes`, so
+    model-authored claims about the routing tools are dropped rather than
+    trusted.
+    """
+    text = note.lower()
+    return any(phrase in text for phrase in _ROUTE_STATUS_PHRASES)
+
+
+def _parse_matrix(result: Any) -> tuple[list[list[float]], list[list[float]]] | None:
+    """Parse an ORS distance-matrix result into ``(distances, durations)``.
+
+    The ORS matrix response exposes ``distances`` (metres) and ``durations``
+    (seconds) as square 2D arrays indexed ``[source][destination]``. Missing or
+    malformed data yields ``None`` — never an invented value.
+    """
+    try:
+        data = json.loads(_content_text(result))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    distances = data.get("distances")
+    durations = data.get("durations")
+    if not _is_square_matrix(distances) or not _is_square_matrix(durations):
+        return None
+    return distances, durations
+
+
+def _is_square_matrix(value: Any) -> TypeGuard[list[list[float]]]:
+    """Return True for a non-empty square list-of-lists."""
+    if not isinstance(value, list) or not value:
+        return False
+    size = len(value)
+    return all(isinstance(row, list) and len(row) == size for row in value)
+
+
+def _matrix_value(matrix: list[list[float]], source: int, target: int) -> float | None:
+    """Return ``matrix[source][target]`` when it is a number, else ``None``."""
+    if source < 0 or source >= len(matrix):
+        return None
+    row = matrix[source]
+    if not isinstance(row, list) or target < 0 or target >= len(row):
+        return None
+    value = row[target]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+async def _fetch_matrix(
+    client: MCPClient, coordinates: list[tuple[float, float]]
+) -> tuple[list[list[float]], list[list[float]]] | None:
+    """Walking distance matrix for ``(latitude, longitude)`` points."""
+    result = await client.call_tool(
+        "get_distance_matrix",
+        {
+            "locations": [[longitude, latitude] for latitude, longitude in coordinates],
+            "profile": "foot-walking",
+        },
+    )
+    return _parse_matrix(result)
+
+
+def _route_observability_note(
+    processed: int, with_coordinates: int, candidates: int, calculated: int
+) -> str:
+    """Describe, deterministically, what route calculation actually did."""
+    note = (
+        f"Route calculation: {processed} itinerary activities processed, "
+        f"{with_coordinates} with coordinates, {candidates} consecutive pair(s) "
+        f"eligible, {calculated} route(s) calculated."
+    )
+    if candidates == 0:
+        note += (
+            " No routes were calculated because no two consecutive activities "
+            "on the same day had coordinates."
+        )
+    elif calculated == 0:
+        note += (
+            " No routes were calculated because the distance matrix was unavailable."
+        )
+    return note
+
+
+async def _apply_routes(
+    days: list[ItineraryDay],
+) -> tuple[list[ItineraryDay], list[str]]:
+    """Fill travel distance/duration for consecutive same-day activities.
+
+    Coordinates are expected to be populated already (see
+    :func:`_backfill_activity_coordinates`). One ``get_distance_matrix`` request
+    is made per day over that day's activities that have coordinates, and only
+    the values for consecutive activities are stored on the arriving activity.
+    A single MCP session is opened for the whole operation and closed on exit,
+    including when a call fails.
+    """
+    notes: list[str] = []
+    updated = [day.model_copy(deep=True) for day in days]
+
+    processed = sum(len(day.activities) for day in updated)
+    with_coordinates = sum(
+        1
+        for day in updated
+        for activity in day.activities
+        if _has_coordinates(activity)
+    )
+
+    candidates = 0
+    calculated = 0
+
+    planned: list[
+        tuple[ItineraryDay, list[tuple[int, int, int]], list[tuple[float, float]]]
+    ] = []
+    for day in updated:
+        located: list[tuple[int, float, float]] = []
+        for index, activity in enumerate(day.activities):
+            if activity.latitude is None or activity.longitude is None:
+                continue
+            located.append((index, activity.latitude, activity.longitude))
+
+        pairs = [
+            (slot - 1, slot, located[slot][0])
+            for slot in range(1, len(located))
+            if located[slot][0] == located[slot - 1][0] + 1
+        ]
+        candidates += len(pairs)
+        if not pairs:
+            continue
+        coordinates = [(latitude, longitude) for _, latitude, longitude in located]
+        planned.append((day, pairs, coordinates))
+
+    if planned:
+        try:
+            async with MCPClient(_geography_server_params()) as client:
+                for day, pairs, coordinates in planned:
+                    try:
+                        matrix = await _fetch_matrix(client, coordinates)
+                    except Exception as exc:
+                        notes.append(
+                            f"Distance matrix request failed on {day.date}: {exc}"
+                        )
+                        continue
+                    if matrix is None:
+                        notes.append(
+                            f"No distance matrix data available on {day.date}."
+                        )
+                        continue
+
+                    distances, durations = matrix
+                    for source, target, arriving in pairs:
+                        distance = _matrix_value(distances, source, target)
+                        duration = _matrix_value(durations, source, target)
+                        if distance is None or duration is None:
+                            continue
+                        day.activities[arriving] = day.activities[arriving].model_copy(
+                            update={
+                                "travel_distance_km": distance / 1000.0,
+                                "travel_duration_minutes": int(round(duration / 60.0)),
+                            }
+                        )
+                        calculated += 1
+        except Exception as exc:
+            notes.append(f"Route calculation session failed: {exc}")
+
+    notes.append(
+        _route_observability_note(processed, with_coordinates, candidates, calculated)
+    )
+    return updated, notes
+
+
 async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     """Run the Itinerary Agent once both research agents have finished."""
     if state.get("itinerary"):
@@ -370,10 +716,54 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
             "notes": ["Itinerary generation produced no usable schedule."],
         }
 
+    days, notes, issues = validate_itinerary(
+        response.days, state["request"], state.get("flight_options")
+    )
+    notes = [*response.notes, *notes]
+
+    attempts = 0
+    while issues and attempts < MAX_ITINERARY_CORRECTIONS:
+        attempts += 1
+        try:
+            result = await _invoke_itinerary_agent(
+                agent, _correction_prompt(state, days, issues)
+            )
+        except Exception as exc:
+            notes.append(f"Itinerary correction attempt failed: {exc}")
+            break
+        corrected = result.get("structured_response")
+        if not isinstance(corrected, ItineraryResponse):
+            notes.append("Itinerary correction returned no structured result.")
+            break
+        days, more_notes, issues = validate_itinerary(
+            corrected.days, state["request"], state.get("flight_options")
+        )
+        notes.extend(more_notes)
+
+    if issues:
+        notes.extend(f"Unresolved itinerary issue: {issue}" for issue in issues)
+
+    days, fallback_notes = finalize_itinerary(
+        days, state["request"], state.get("flight_options")
+    )
+    notes.extend(fallback_notes)
+
+    # Route status is reported deterministically below, so drop any model note
+    # claiming whether the routing tools ran.
+    notes = [note for note in notes if not _is_route_status_note(note)]
+
+    days, coordinate_notes = _backfill_activity_coordinates(
+        days, state.get("places", [])
+    )
+    notes.extend(coordinate_notes)
+
+    days, route_notes = await _apply_routes(days)
+    notes.extend(route_notes)
+
     return {
         "status": "planning",
-        "itinerary": response.days,
-        "notes": response.notes,
+        "itinerary": days,
+        "notes": notes,
     }
 
 

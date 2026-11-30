@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 
+from travel_agent.http_logging import request_with_logging, sanitize_text
+
 OPEN_METEO_BASE_URL = "https://api.open-meteo.com/v1/forecast"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
@@ -69,7 +71,9 @@ class OpenMeteoClient:
     async def _get(self, params: dict[str, Any]) -> dict[str, Any]:
         client = self._get_client()
         try:
-            response = await client.get(self._base_url, params=params)
+            response = await request_with_logging(
+                client, "GET", self._base_url, params=params
+            )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise OpenMeteoError("Open-Meteo request timed out.") from exc
@@ -78,7 +82,9 @@ class OpenMeteoClient:
                 f"Open-Meteo returned HTTP {exc.response.status_code}."
             ) from exc
         except httpx.HTTPError as exc:
-            raise OpenMeteoError(f"Open-Meteo request failed: {exc}") from exc
+            raise OpenMeteoError(
+                f"Open-Meteo request failed: {sanitize_text(str(exc))}"
+            ) from exc
 
         try:
             data = response.json()

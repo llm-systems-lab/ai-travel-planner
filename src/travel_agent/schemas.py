@@ -12,6 +12,8 @@ Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
 Rating = Annotated[float, Field(ge=0, le=5)]
 
+MAX_TRIP_DAYS = 90
+
 
 class TravelRequest(BaseModel):
     """A structured travel planning request.
@@ -66,6 +68,10 @@ class TravelRequest(BaseModel):
             raise ValueError("origin and destination must be different")
         if self.return_date <= self.departure_date:
             raise ValueError("return_date must be later than departure_date")
+        if (self.return_date - self.departure_date).days > MAX_TRIP_DAYS:
+            raise ValueError(
+                f"trips longer than {MAX_TRIP_DAYS} days are not supported"
+            )
         return self
 
 
@@ -145,6 +151,7 @@ class ItineraryActivity(BaseModel):
     """A single activity within a day of the itinerary."""
 
     time: str | None = None
+    end_time: str | None = None
     name: str
     category: str
     description: str | None = None
@@ -152,6 +159,8 @@ class ItineraryActivity(BaseModel):
     latitude: Latitude | None = None
     longitude: Longitude | None = None
     duration_minutes: int | None = Field(default=None, ge=0)
+    travel_distance_km: float | None = Field(default=None, ge=0)
+    travel_duration_minutes: int | None = Field(default=None, ge=0)
     estimated_cost: Decimal | None = Field(default=None, ge=0)
     currency: CurrencyCode | None = None
 

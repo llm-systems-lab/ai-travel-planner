@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.http_logging import request_with_logging, sanitize_text
 
 OPENROUTESERVICE_BASE_URL = "https://api.heigit.org/openrouteservice"
 DIRECTIONS_PATH = "/v2/directions/{profile}/json"
@@ -74,7 +75,9 @@ class OpenRouteServiceClient:
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         client = self._get_client()
         try:
-            response = await client.post(
+            response = await request_with_logging(
+                client,
+                "POST",
                 f"{self._base_url}{path}",
                 json=body,
                 headers={"Authorization": self._api_key},
@@ -88,7 +91,7 @@ class OpenRouteServiceClient:
             ) from exc
         except httpx.HTTPError as exc:
             raise OpenRouteServiceError(
-                f"OpenRouteService request failed: {exc}"
+                f"OpenRouteService request failed: {sanitize_text(str(exc))}"
             ) from exc
 
         try:

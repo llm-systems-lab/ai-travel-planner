@@ -4,6 +4,12 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from travel_agent.http_logging import configure_http_logging
+
+# Keep httpx/httpcore request logging quiet project-wide (importing this module
+# is the earliest point shared by the app, the agents and the MCP servers).
+configure_http_logging()
+
 
 class Settings(BaseSettings):
     """Runtime settings for the Travel Planning Agent."""

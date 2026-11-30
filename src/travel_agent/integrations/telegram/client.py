@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.http_logging import request_with_logging
 
 TELEGRAM_API_BASE_URL = "https://api.telegram.org"
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -97,7 +98,7 @@ class TelegramClient:
         url = f"{self._base_url}/bot{self._bot_token}/sendMessage"
         client = self._get_client()
         try:
-            response = await client.post(url, json=payload)
+            response = await request_with_logging(client, "POST", url, json=payload)
         except httpx.TimeoutException as exc:
             raise TelegramError("Telegram request timed out.") from exc
         except httpx.HTTPError as exc:

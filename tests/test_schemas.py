@@ -109,6 +109,29 @@ def test_invalid_date_order(departure: date, return_: date) -> None:
         )
 
 
+def test_trip_longer_than_max_days_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="longer than"):
+        TravelRequest(
+            **{
+                **base_kwargs(),
+                "departure_date": date(2026, 1, 1),
+                "return_date": date(2026, 12, 31),
+            }
+        )
+
+
+def test_trip_at_max_days_is_accepted() -> None:
+    request = TravelRequest(
+        **{
+            **base_kwargs(),
+            "departure_date": date(2026, 1, 1),
+            "return_date": date(2026, 4, 1),
+        }
+    )
+
+    assert request.return_date == date(2026, 4, 1)
+
+
 @pytest.mark.parametrize("adults", [0, -1])
 def test_invalid_number_of_adults(adults: int) -> None:
     with pytest.raises(ValidationError):

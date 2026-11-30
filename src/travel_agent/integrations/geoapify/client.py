@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.http_logging import request_with_logging, sanitize_text
 
 GEOAPIFY_BASE_URL = "https://api.geoapify.com"
 GEOCODE_PATH = "/v1/geocode/search"
@@ -77,7 +78,9 @@ class GeoapifyClient:
 
         client = self._get_client()
         try:
-            response = await client.get(f"{self._base_url}{path}", params=query)
+            response = await request_with_logging(
+                client, "GET", f"{self._base_url}{path}", params=query
+            )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise GeoapifyError("Geoapify request timed out.") from exc
@@ -86,7 +89,9 @@ class GeoapifyClient:
                 f"Geoapify returned HTTP {exc.response.status_code}."
             ) from exc
         except httpx.HTTPError as exc:
-            raise GeoapifyError(f"Geoapify request failed: {exc}") from exc
+            raise GeoapifyError(
+                f"Geoapify request failed: {sanitize_text(str(exc))}"
+            ) from exc
 
         try:
             data = response.json()

@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.http_logging import request_with_logging, sanitize_text
 
 SERPAPI_BASE_URL = "https://serpapi.com/search"
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -75,24 +76,20 @@ class SerpApiClient:
 
         client = self._get_client()
         try:
-            response = await client.get(self._base_url, params=query)
+            response = await request_with_logging(
+                client, "GET", self._base_url, params=query
+            )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise SerpApiError("SerpApi request timed out.") from exc
         except httpx.HTTPStatusError as exc:
-            try:
-                error_data = exc.response.json()
-            except ValueError:
-                error_data = exc.response.text
-
-            print(f"SerpApi HTTP error: {exc.response.status_code}")
-            print(f"SerpApi response: {error_data}")
-
             raise SerpApiError(
-                f"SerpApi returned HTTP {exc.response.status_code}: {error_data}"
+                f"SerpApi returned HTTP {exc.response.status_code}."
             ) from exc
         except httpx.HTTPError as exc:
-            raise SerpApiError(f"SerpApi request failed: {exc}") from exc
+            raise SerpApiError(
+                f"SerpApi request failed: {sanitize_text(str(exc))}"
+            ) from exc
         try:
             data = response.json()
         except ValueError as exc:
