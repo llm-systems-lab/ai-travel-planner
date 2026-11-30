@@ -10,10 +10,12 @@ Run with stdio transport::
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
+from travel_agent.hotels import hotel_from_property
 from travel_agent.integrations.serpapi import SerpApiClient, SerpApiError
 
 # SerpApi reports an empty Google Flights result as an error; treat it as a
@@ -82,17 +84,50 @@ async def search_hotels(
     """Search Google Hotels for a query and stay dates.
 
     ``q`` is a free-text search (for example ``"hotels in Paris"``) and dates
-    use ``YYYY-MM-DD``. Returns the raw SerpApi response.
+    use ``YYYY-MM-DD``. Returns the raw SerpApi response plus a deterministic
+    ``hotels`` list parsed from it (prices, currency, rating, review count,
+    hotel class, coordinates and URLs).
     """
     client = _client(ctx)
     try:
-        return await client.search_hotels(
+        data = await client.search_hotels(
             q=q,
             check_in_date=check_in_date,
             check_out_date=check_out_date,
         )
     except SerpApiError as exc:
         raise RuntimeError(f"Hotel search failed: {exc}") from exc
+
+    return _with_normalized_hotels(data, check_in_date, check_out_date)
+
+
+def _with_normalized_hotels(
+    data: dict[str, Any], check_in_date: str, check_out_date: str
+) -> dict[str, Any]:
+    """Attach a deterministic ``hotels`` list parsed from the raw response."""
+    properties = data.get("properties")
+    if not isinstance(properties, list):
+        return data
+
+    try:
+        check_in = date.fromisoformat(check_in_date)
+        check_out = date.fromisoformat(check_out_date)
+    except ValueError:
+        return data
+
+    hotels = []
+    for prop in properties:
+        if not isinstance(prop, dict):
+            continue
+        hotel = hotel_from_property(
+            prop,
+            check_in_date=check_in,
+            check_out_date=check_out,
+        )
+        if hotel is not None:
+            hotels.append(hotel.model_dump(mode="json"))
+
+    return {**data, "hotels": hotels}
 
 
 def main() -> None:

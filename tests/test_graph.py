@@ -17,6 +17,7 @@ from travel_agent.schemas import (
     ItineraryActivity,
     ItineraryDay,
     Place,
+    TravelPlan,
     TravelRequest,
     WeatherForecast,
 )
@@ -475,3 +476,86 @@ async def test_graph_handles_exhausted_itinerary_retries(
     assert result["status"] == "completed"
     assert result["final_plan"] is not None
     assert any("Itinerary Agent failed" in error for error in result["errors"])
+
+
+def test_format_plan_renders_hotel_links_and_escapes() -> None:
+    plan = TravelPlan(
+        request=make_request(),
+        hotel_options=[
+            HotelOption(
+                name="Central <Hotel>",
+                currency="PLN",
+                check_in_date=date(2026, 12, 15),
+                check_out_date=date(2026, 12, 17),
+                price_total=Decimal("800"),
+                website_url="https://example.com/h?a=1&b=2",
+            ),
+            HotelOption(
+                name="No Link",
+                currency="PLN",
+                check_in_date=date(2026, 12, 15),
+                check_out_date=date(2026, 12, 17),
+                price_total=Decimal("900"),
+            ),
+        ],
+        currency="PLN",
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert (
+        '<a href="https://example.com/h?a=1&amp;b=2">Central &lt;Hotel&gt;</a>' in text
+    )
+    assert "- No Link (900 PLN)" in text
+
+
+def test_format_plan_falls_back_to_booking_url() -> None:
+    plan = TravelPlan(
+        request=make_request(),
+        hotel_options=[
+            HotelOption(
+                name="Bookable",
+                currency="PLN",
+                check_in_date=date(2026, 12, 15),
+                check_out_date=date(2026, 12, 17),
+                price_total=Decimal("700"),
+                booking_url="https://booking.example/hotel",
+            ),
+        ],
+        currency="PLN",
+    )
+
+    text = nodes._format_plan(plan)
+
+    assert '<a href="https://booking.example/hotel">Bookable</a>' in text
+
+
+def test_graph_has_rank_hotels_between_research_and_itinerary() -> None:
+    edges = {(edge.source, edge.target) for edge in graph.get_graph().edges}
+
+    assert ("transport_agent", "rank_hotels") in edges
+    assert ("destination_agent", "rank_hotels") in edges
+    assert ("rank_hotels", "itinerary_agent") in edges
+
+
+def test_rank_hotels_node_limits_and_orders() -> None:
+    state = create_initial_state(make_request())
+    state["hotel_options"] = [
+        HotelOption(
+            name=f"Hotel {index}",
+            currency="PLN",
+            check_in_date=date(2026, 12, 15),
+            check_out_date=date(2026, 12, 17),
+            price_per_night=Decimal(100 + index),
+            rating=4.0,
+        )
+        for index in range(8)
+    ]
+
+    result = nodes.rank_hotels(state)
+
+    assert len(result["hotel_options"]) == 5
+
+
+def test_rank_hotels_node_without_hotels_returns_empty_update() -> None:
+    assert nodes.rank_hotels(create_initial_state(make_request())) == {}

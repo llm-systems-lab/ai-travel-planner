@@ -103,7 +103,7 @@ async def test_search_hotels_calls_client() -> None:
         ctx=ctx,
     )
 
-    assert result == {"properties": []}
+    assert result == {"properties": [], "hotels": []}
     client.search_hotels.assert_awaited_once_with(
         q="hotels in Paris",
         check_in_date="2026-12-15",

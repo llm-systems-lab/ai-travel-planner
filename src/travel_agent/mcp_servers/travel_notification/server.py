@@ -71,7 +71,7 @@ async def send_travel_plan(
     chunks = _split_message(text)
     try:
         for chunk in chunks:
-            await client.send_message(chunk)
+            await client.send_message(chunk, parse_mode="HTML")
     except TelegramError as exc:
         raise RuntimeError(f"Failed to send travel plan: {exc}") from exc
 

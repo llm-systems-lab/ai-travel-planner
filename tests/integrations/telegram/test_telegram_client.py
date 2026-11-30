@@ -149,3 +149,37 @@ async def test_missing_chat_id_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     async with make_client(handler, settings) as client:
         with pytest.raises(TelegramError, match="TELEGRAM_CHAT_ID"):
             await client.send_message("Hello")
+
+
+@pytest.mark.asyncio
+async def test_send_message_includes_parse_mode() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    settings = build_settings(
+        telegram_bot_token="test-token", telegram_chat_id="configured-chat"
+    )
+    async with make_client(handler, settings) as client:
+        await client.send_message("Hello", parse_mode="HTML")
+
+    assert captured["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
+async def test_send_message_omits_parse_mode_by_default() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    settings = build_settings(
+        telegram_bot_token="test-token", telegram_chat_id="configured-chat"
+    )
+    async with make_client(handler, settings) as client:
+        await client.send_message("Hello")
+
+    assert "parse_mode" not in captured

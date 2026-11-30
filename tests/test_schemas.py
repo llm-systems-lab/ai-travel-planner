@@ -470,3 +470,31 @@ def test_date_and_datetime_serialization() -> None:
     as_json = json.loads(flight.model_dump_json())
     assert as_json["departure_at"] == "2026-06-01T08:00:00"
     assert as_json["currency"] == "EUR"
+
+
+def test_hotel_option_website_url_serialization() -> None:
+    hotel = HotelOption(
+        name="Central Hotel",
+        currency="EUR",
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 17),
+        website_url="https://example.com/hotel?a=1&b=2",
+    )
+
+    assert hotel.website_url == "https://example.com/hotel?a=1&b=2"
+    assert hotel.model_dump()["website_url"] == "https://example.com/hotel?a=1&b=2"
+    assert (
+        json.loads(hotel.model_dump_json())["website_url"]
+        == "https://example.com/hotel?a=1&b=2"
+    )
+
+
+def test_hotel_option_website_url_defaults_to_none() -> None:
+    hotel = HotelOption(
+        name="Central Hotel",
+        currency="EUR",
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 17),
+    )
+
+    assert hotel.website_url is None

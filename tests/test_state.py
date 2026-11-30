@@ -15,9 +15,10 @@ from travel_agent.schemas import (
 )
 from travel_agent.state import TravelState, create_initial_state
 
-REDUCER_FIELDS = ["flight_options", "hotel_options", "places", "notes", "errors"]
+REDUCER_FIELDS = ["flight_options", "places", "notes", "errors"]
 SCALAR_FIELDS = [
     "request",
+    "hotel_options",
     "weather",
     "itinerary",
     "estimated_total_cost",

@@ -8,6 +8,7 @@ from travel_agent.graph.nodes import (
     initialize,
     itinerary_agent,
     notify_user,
+    rank_hotels,
     transport_agent,
 )
 from travel_agent.state import TravelState
@@ -31,6 +32,7 @@ def build_graph() -> StateGraph[TravelState]:
     graph.add_node("initialize", initialize)
     graph.add_node("transport_agent", transport_agent)
     graph.add_node("destination_agent", destination_agent)
+    graph.add_node("rank_hotels", rank_hotels)
     graph.add_node("itinerary_agent", itinerary_agent)
     graph.add_node("finalize_plan", finalize_plan)
     graph.add_node("notify_user", notify_user)
@@ -38,7 +40,8 @@ def build_graph() -> StateGraph[TravelState]:
     graph.add_edge(START, "initialize")
     graph.add_edge("initialize", "transport_agent")
     graph.add_edge("initialize", "destination_agent")
-    graph.add_edge(["transport_agent", "destination_agent"], "itinerary_agent")
+    graph.add_edge(["transport_agent", "destination_agent"], "rank_hotels")
+    graph.add_edge("rank_hotels", "itinerary_agent")
     graph.add_edge("itinerary_agent", "finalize_plan")
     graph.add_conditional_edges(
         "finalize_plan",

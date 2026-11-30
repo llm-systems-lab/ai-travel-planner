@@ -71,11 +71,17 @@ class TelegramClient:
         return self._client
 
     async def send_message(
-        self, text: str, chat_id: str | None = None
+        self,
+        text: str,
+        chat_id: str | None = None,
+        *,
+        parse_mode: str | None = None,
     ) -> dict[str, Any]:
         """Send a text message via the Telegram Bot API ``sendMessage`` method.
 
         Uses the configured ``TELEGRAM_CHAT_ID`` when ``chat_id`` is not given.
+        Pass ``parse_mode`` (for example ``"HTML"``) to enable message
+        formatting; when omitted the text is sent verbatim.
         """
         target_chat_id = chat_id or self._chat_id
         if not target_chat_id:
@@ -84,12 +90,14 @@ class TelegramClient:
                 "Set it in the environment or `.env`, or pass `chat_id`."
             )
 
+        payload: dict[str, Any] = {"chat_id": target_chat_id, "text": text}
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
+
         url = f"{self._base_url}/bot{self._bot_token}/sendMessage"
         client = self._get_client()
         try:
-            response = await client.post(
-                url, json={"chat_id": target_chat_id, "text": text}
-            )
+            response = await client.post(url, json=payload)
         except httpx.TimeoutException as exc:
             raise TelegramError("Telegram request timed out.") from exc
         except httpx.HTTPError as exc:

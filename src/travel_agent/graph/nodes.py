@@ -7,6 +7,7 @@ the Travel Notification MCP server.
 """
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -23,6 +24,8 @@ from travel_agent.agents.destination import (
 )
 from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_agent
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
+from travel_agent.hotels import hotels_from_tool_messages
+from travel_agent.hotels import rank_hotels as _rank_hotels
 from travel_agent.mcp_client import MCPClient
 from travel_agent.schemas import (
     HotelOption,
@@ -225,9 +228,13 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
             "notes": ["Flight and hotel research produced no usable data."],
         }
 
+    # Prefer the deterministic hotel records parsed by the MCP server; fall
+    # back to the agent's structured output only when none are available.
+    deterministic_hotels = hotels_from_tool_messages(result.get("messages", []))
+
     return {
         "flight_options": response.flight_options,
-        "hotel_options": response.hotel_options,
+        "hotel_options": deterministic_hotels or response.hotel_options,
         "notes": response.notes,
     }
 
@@ -263,6 +270,24 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
         "weather": response.weather,
         "notes": response.notes,
     }
+
+
+def rank_hotels(state: TravelState) -> dict[str, Any]:
+    """Rank hotels after both research agents have finished.
+
+    Uses the destination city centre (the weather forecast coordinates) as the
+    primary location reference and the researched places as a secondary signal.
+    Performs no API or LLM calls.
+    """
+    request = state.get("request")
+    hotels = state.get("hotel_options", [])
+    if request is None or not hotels:
+        return {}
+
+    weather = state.get("weather")
+    centre = (weather.latitude, weather.longitude) if weather is not None else None
+
+    return {"hotel_options": _rank_hotels(hotels, request, state.get("places"), centre)}
 
 
 def _has_research(state: TravelState) -> bool:
@@ -428,10 +453,30 @@ def finalize_plan(state: TravelState) -> dict[str, Any]:
     return {"final_plan": build_travel_plan(state)}
 
 
+def _escape(text: str) -> str:
+    """Escape text for Telegram's HTML parse mode."""
+    return html.escape(text, quote=False)
+
+
+def _hotel_line(hotel: HotelOption) -> str:
+    """Render one hotel, linking to its website or booking page when known."""
+    name = _escape(hotel.name)
+    price = (
+        f"{hotel.price_total} {hotel.currency}"
+        if hotel.price_total is not None
+        else "price unavailable"
+    )
+    url = hotel.website_url or hotel.booking_url
+    if url:
+        href = html.escape(url, quote=True)
+        return f'- <a href="{href}">{name}</a> ({price})'
+    return f"- {name} ({price})"
+
+
 def _format_plan(plan: TravelPlan) -> str:
     request = plan.request
     lines = [
-        f"Travel plan: {request.origin} -> {request.destination}",
+        f"Travel plan: {_escape(request.origin)} -> {_escape(request.destination)}",
         f"Dates: {request.departure_date} to {request.return_date}",
         f"Travellers: {request.adults} adult(s)",
         "",
@@ -442,27 +487,25 @@ def _format_plan(plan: TravelPlan) -> str:
         for option in plan.flight_options:
             number = option.flight_number or ""
             lines.append(
-                f"- {option.airline} {number} {option.departure_airport} -> "
-                f"{option.arrival_airport} ({option.price} {option.currency})"
+                f"- {_escape(option.airline)} {_escape(number)} "
+                f"{_escape(option.departure_airport)} -> "
+                f"{_escape(option.arrival_airport)} "
+                f"({option.price} {option.currency})"
             )
 
     if plan.hotel_options:
         lines.append("Hotels:")
-        for hotel in plan.hotel_options:
-            price = (
-                f"{hotel.price_total} {hotel.currency}"
-                if hotel.price_total is not None
-                else "price unavailable"
-            )
-            lines.append(f"- {hotel.name} ({price})")
+        lines.extend(_hotel_line(hotel) for hotel in plan.hotel_options)
 
     if plan.itinerary:
         lines.append("Itinerary:")
         for day in plan.itinerary:
-            lines.append(f"- {day.date}: {day.title}")
+            lines.append(f"- {day.date}: {_escape(day.title)}")
             for activity in day.activities:
-                when = f"{activity.time} " if activity.time else ""
-                lines.append(f"    {when}{activity.name} ({activity.category})")
+                when = f"{_escape(activity.time)} " if activity.time else ""
+                lines.append(
+                    f"    {when}{_escape(activity.name)} ({_escape(activity.category)})"
+                )
 
     if plan.estimated_total_cost is not None:
         lines.append(
@@ -471,7 +514,7 @@ def _format_plan(plan: TravelPlan) -> str:
 
     if plan.notes:
         lines.append("Notes:")
-        lines.extend(f"- {note}" for note in plan.notes)
+        lines.extend(f"- {_escape(note)}" for note in plan.notes)
 
     return "\n".join(lines)
 

@@ -28,7 +28,9 @@ class TravelState(TypedDict):
 
     request: TravelRequest
     flight_options: Annotated[list[FlightOption], operator.add]
-    hotel_options: Annotated[list[HotelOption], operator.add]
+    # Replaced (not accumulated) so the post-research ``rank_hotels`` node can
+    # reorder the list without duplicating it.
+    hotel_options: list[HotelOption]
     places: Annotated[list[Place], operator.add]
     weather: WeatherForecast | None
     itinerary: list[ItineraryDay]

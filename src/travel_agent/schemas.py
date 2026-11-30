@@ -91,12 +91,15 @@ class HotelOption(BaseModel):
     name: str
     address: str | None = None
     rating: Rating | None = None
+    review_count: int | None = Field(default=None, ge=0)
+    hotel_class: int | None = Field(default=None, ge=0, le=5)
     price_total: Decimal | None = Field(default=None, ge=0)
     price_per_night: Decimal | None = Field(default=None, ge=0)
-    currency: CurrencyCode
+    currency: CurrencyCode | None = None
     check_in_date: date
     check_out_date: date
     amenities: list[str] = Field(default_factory=list)
+    website_url: str | None = None
     booking_url: str | None = None
     latitude: Latitude | None = None
     longitude: Longitude | None = None

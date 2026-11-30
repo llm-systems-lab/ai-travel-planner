@@ -53,7 +53,7 @@ async def test_send_short_plan_sends_single_message() -> None:
     result = await send_travel_plan(ctx=ctx, text="Trip plan")
 
     assert result == {"status": "sent", "parts": 1}
-    client.send_message.assert_awaited_once_with("Trip plan")
+    client.send_message.assert_awaited_once_with("Trip plan", parse_mode="HTML")
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,362 @@
+"""Tests for hotel ranking (pure Python, no external calls)."""
+
+import json
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
+
+from travel_agent.hotels import (
+    MAX_HOTELS,
+    hotel_from_property,
+    hotels_from_tool_messages,
+    parse_price,
+    rank_hotels,
+)
+from travel_agent.schemas import HotelOption, Place, TravelRequest
+
+
+def make_request(**overrides: Any) -> TravelRequest:
+    base: dict[str, Any] = {
+        "origin": "Warsaw, Poland",
+        "destination": "London, United Kingdom",
+        "departure_date": date(2026, 12, 15),
+        "return_date": date(2026, 12, 18),
+        "adults": 1,
+        "currency": "PLN",
+    }
+    base.update(overrides)
+    return TravelRequest(**base)
+
+
+def make_hotel(name: str, **overrides: Any) -> HotelOption:
+    base: dict[str, Any] = {
+        "name": name,
+        "currency": "PLN",
+        "check_in_date": date(2026, 12, 15),
+        "check_out_date": date(2026, 12, 18),
+    }
+    base.update(overrides)
+    return HotelOption(**base)
+
+
+def test_rank_hotels_orders_by_rating_and_price() -> None:
+    good = make_hotel("Good", price_per_night=Decimal("200"), rating=4.8)
+    bad = make_hotel("Bad", price_per_night=Decimal("900"), rating=2.0)
+
+    ranked = rank_hotels([bad, good], make_request())
+
+    assert [hotel.name for hotel in ranked] == ["Good", "Bad"]
+
+
+def test_rank_hotels_cheaper_hotel_scores_higher() -> None:
+    cheap = make_hotel("Cheap", price_per_night=Decimal("150"))
+    pricey = make_hotel("Pricey", price_per_night=Decimal("900"))
+
+    ranked = rank_hotels([pricey, cheap], make_request())
+
+    assert ranked[0].name == "Cheap"
+
+
+def test_rank_hotels_total_budget_does_not_affect_ranking() -> None:
+    cheap = make_hotel("Cheap", price_per_night=Decimal("150"))
+    pricey = make_hotel("Pricey", price_per_night=Decimal("900"))
+
+    without = rank_hotels([pricey, cheap], make_request())
+    with_budget = rank_hotels([pricey, cheap], make_request(total_budget=600.0))
+
+    assert [hotel.name for hotel in without] == [hotel.name for hotel in with_budget]
+
+
+def test_rank_hotels_all_equal_prices_are_neutral() -> None:
+    first = make_hotel("First", price_per_night=Decimal("200"), rating=4.0)
+    second = make_hotel("Second", price_per_night=Decimal("200"), rating=4.0)
+
+    ranked = rank_hotels([first, second], make_request())
+
+    assert {hotel.name for hotel in ranked} == {"First", "Second"}
+
+
+def test_rank_hotels_single_hotel_in_currency_group() -> None:
+    only = make_hotel("Only", price_per_night=Decimal("500"), currency="EUR")
+
+    ranked = rank_hotels([only], make_request())
+
+    assert ranked == [only]
+
+
+def test_rank_hotels_ranks_currencies_independently() -> None:
+    cheap_eur = make_hotel("CheapEUR", price_per_night=Decimal("50"), currency="EUR")
+    pricey_eur = make_hotel("PriceyEUR", price_per_night=Decimal("500"), currency="EUR")
+    cheap_pln = make_hotel("CheapPLN", price_per_night=Decimal("100"))
+    pricey_pln = make_hotel("PriceyPLN", price_per_night=Decimal("900"))
+
+    ranked = rank_hotels([pricey_eur, pricey_pln, cheap_eur, cheap_pln], make_request())
+
+    names = [hotel.name for hotel in ranked]
+    assert names.index("CheapEUR") < names.index("PriceyEUR")
+    assert names.index("CheapPLN") < names.index("PriceyPLN")
+
+
+def test_rank_hotels_unknown_currency_is_neutral() -> None:
+    unknown = make_hotel("Unknown", price_per_night=Decimal("50"), currency=None)
+    known = make_hotel("Known", price_per_night=Decimal("500"))
+
+    ranked = rank_hotels([known, unknown], make_request())
+
+    # The unknown-currency hotel is not treated as the cheapest.
+    assert ranked[0].name == "Known"
+
+
+def test_rank_hotels_missing_price_is_neutral() -> None:
+    priced = make_hotel("Priced", price_per_night=Decimal("200"), rating=4.0)
+    unpriced = make_hotel("Unpriced", rating=4.0)
+
+    ranked = rank_hotels([unpriced, priced], make_request())
+
+    assert {hotel.name for hotel in ranked} == {"Priced", "Unpriced"}
+
+
+def test_rank_hotels_respects_preferences() -> None:
+    plain = make_hotel("Plain", price_per_night=Decimal("200"), rating=4.5)
+    preferred = make_hotel(
+        "Central Spa",
+        price_per_night=Decimal("200"),
+        rating=4.5,
+        amenities=["spa", "central"],
+    )
+
+    ranked = rank_hotels([plain, preferred], make_request(hotel_preferences=["spa"]))
+
+    assert ranked[0].name == "Central Spa"
+
+
+def test_rank_hotels_handles_missing_optional_fields() -> None:
+    no_rating = make_hotel("NoRating", price_per_night=Decimal("200"))
+
+    ranked = rank_hotels([no_rating], make_request())
+
+    assert ranked == [no_rating]
+
+
+def test_rank_hotels_returns_empty_for_no_hotels() -> None:
+    assert rank_hotels([], make_request()) == []
+
+
+def test_rank_hotels_preserves_currency_and_price() -> None:
+    hotel = make_hotel("Euro", price_per_night=Decimal("90"), currency="EUR")
+
+    ranked = rank_hotels([hotel], make_request(currency="PLN"))
+
+    assert ranked[0].currency == "EUR"
+    assert ranked[0].price_per_night == Decimal("90")
+
+
+def test_rank_hotels_limits_to_max() -> None:
+    hotels = [
+        make_hotel(f"Hotel {index}", price_per_night=Decimal(100 + index), rating=4.0)
+        for index in range(18)
+    ]
+
+    ranked = rank_hotels(hotels, make_request())
+
+    assert len(ranked) == MAX_HOTELS
+
+
+def test_rank_hotels_keeps_unpriced_hotels() -> None:
+    priced = make_hotel("Priced", price_per_night=Decimal("200"))
+    unpriced = make_hotel("Unpriced")
+
+    ranked = rank_hotels([unpriced, priced], make_request())
+
+    assert {hotel.name for hotel in ranked} == {"Priced", "Unpriced"}
+
+
+def test_rank_hotels_keeps_unpriced_when_none_are_priced() -> None:
+    first = make_hotel("First")
+    second = make_hotel("Second")
+
+    ranked = rank_hotels([first, second], make_request())
+
+    assert {hotel.name for hotel in ranked} == {"First", "Second"}
+
+
+def test_rank_hotels_prefers_closer_to_places() -> None:
+    near = make_hotel(
+        "Near",
+        price_per_night=Decimal("200"),
+        rating=4.0,
+        latitude=51.5074,
+        longitude=-0.1278,
+    )
+    far = make_hotel(
+        "Far",
+        price_per_night=Decimal("200"),
+        rating=4.0,
+        latitude=52.5,
+        longitude=1.0,
+    )
+    places = [
+        Place(
+            name="Tower",
+            category="tourism.attraction",
+            latitude=51.5074,
+            longitude=-0.1278,
+        )
+    ]
+
+    ranked = rank_hotels([far, near], make_request(), places=places)
+
+    assert ranked[0].name == "Near"
+
+
+def test_rank_hotels_prefers_city_centre() -> None:
+    near = make_hotel(
+        "Near",
+        price_per_night=Decimal("200"),
+        rating=4.0,
+        latitude=51.5074,
+        longitude=-0.1278,
+    )
+    far = make_hotel(
+        "Far",
+        price_per_night=Decimal("200"),
+        rating=4.0,
+        latitude=52.5,
+        longitude=1.0,
+    )
+
+    ranked = rank_hotels([far, near], make_request(), city_centre=(51.5074, -0.1278))
+
+    assert ranked[0].name == "Near"
+
+
+def test_rank_hotels_uses_reviews_and_class() -> None:
+    better = make_hotel(
+        "Better",
+        price_per_night=Decimal("200"),
+        rating=4.0,
+        review_count=1500,
+        hotel_class=5,
+    )
+    worse = make_hotel(
+        "Worse",
+        price_per_night=Decimal("200"),
+        rating=4.0,
+        review_count=10,
+        hotel_class=2,
+    )
+
+    ranked = rank_hotels([worse, better], make_request())
+
+    assert ranked[0].name == "Better"
+
+
+def test_rank_hotels_missing_coordinates_does_not_crash() -> None:
+    hotel = make_hotel("NoCoords", price_per_night=Decimal("200"), rating=4.0)
+
+    ranked = rank_hotels([hotel], make_request(), city_centre=(51.5, -0.1), places=None)
+
+    assert ranked == [hotel]
+
+
+def test_parse_price_variants() -> None:
+    assert parse_price("$1,234") == (Decimal("1234"), "USD")
+    assert parse_price("€90") == (Decimal("90"), "EUR")
+    assert parse_price("PLN 250") == (Decimal("250"), "PLN")
+    assert parse_price("no price") is None
+    assert parse_price(None) is None
+
+
+def test_hotel_from_property_extracts_fields() -> None:
+    prop = {
+        "name": "Central Hotel",
+        "link": "https://hotel.example",
+        "gps_coordinates": {"latitude": 51.5, "longitude": -0.1},
+        "overall_rating": 4.5,
+        "reviews": 1200,
+        "extracted_hotel_class": 4,
+        "rate_per_night": {"lowest": "$120"},
+        "total_rate": {"lowest": "$360"},
+        "prices": [{"source": "Booking", "link": "https://booking.example/hotel"}],
+        "amenities": ["spa"],
+    }
+
+    hotel = hotel_from_property(
+        prop,
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+    )
+
+    assert hotel is not None
+    assert hotel.name == "Central Hotel"
+    assert hotel.rating == 4.5
+    assert hotel.review_count == 1200
+    assert hotel.hotel_class == 4
+    assert hotel.price_per_night == Decimal("120")
+    assert hotel.price_total == Decimal("360")
+    assert hotel.currency == "USD"
+    assert hotel.website_url == "https://hotel.example"
+    assert hotel.booking_url == "https://booking.example/hotel"
+
+
+def test_hotel_from_property_without_urls_or_price() -> None:
+    prop = {"name": "Basic", "gps_coordinates": {"latitude": 1.0, "longitude": 2.0}}
+
+    hotel = hotel_from_property(
+        prop,
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+    )
+
+    assert hotel is not None
+    assert hotel.website_url is None
+    assert hotel.booking_url is None
+    assert hotel.price_per_night is None
+    assert hotel.currency is None
+
+
+def test_hotels_from_tool_messages_maps_records() -> None:
+    record = {
+        "name": "Central Hotel",
+        "currency": "USD",
+        "check_in_date": "2026-12-15",
+        "check_out_date": "2026-12-18",
+        "price_per_night": "120",
+        "rating": 4.5,
+        "review_count": 1200,
+        "hotel_class": 4,
+        "website_url": "https://hotel.example",
+        "booking_url": "https://booking.example/hotel",
+        "latitude": 51.5,
+        "longitude": -0.1,
+    }
+    message = SimpleNamespace(
+        content=json.dumps({"properties": [], "hotels": [record]})
+    )
+
+    hotels = hotels_from_tool_messages([message])
+
+    assert len(hotels) == 1
+    hotel = hotels[0]
+    assert hotel.name == "Central Hotel"
+    assert hotel.currency == "USD"
+    assert hotel.price_per_night == Decimal("120")
+    assert hotel.rating == 4.5
+    assert hotel.review_count == 1200
+    assert hotel.hotel_class == 4
+    assert hotel.website_url == "https://hotel.example"
+    assert hotel.booking_url == "https://booking.example/hotel"
+    assert hotel.latitude == 51.5
+
+
+def test_hotels_from_tool_messages_returns_empty_without_records() -> None:
+    message = SimpleNamespace(content=json.dumps({"properties": []}))
+
+    assert hotels_from_tool_messages([message]) == []
+
+
+def test_hotels_from_tool_messages_skips_invalid_records() -> None:
+    message = SimpleNamespace(content=json.dumps({"hotels": [{"name": "Bad"}]}))
+
+    assert hotels_from_tool_messages([message]) == []
