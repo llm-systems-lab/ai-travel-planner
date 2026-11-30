@@ -1,5 +1,7 @@
 # AI Travel Planner
 
+[![CI](https://github.com/llm-systems-lab/ai-travel-planner/actions/workflows/ci.yml/badge.svg)](https://github.com/llm-systems-lab/ai-travel-planner/actions/workflows/ci.yml)
+
 An AI-powered travel-planning backend that turns a structured travel request into a
 researched, day-by-day travel plan and delivers it through Telegram.
 
@@ -254,6 +256,25 @@ uv run ruff format --check .
 ```
 
 Tests use mocks for all external APIs and make no real network calls.
+
+## Continuous integration
+
+GitHub Actions runs the test suite and linting on every push to any branch and on every
+pull request. The workflow is defined in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+What it does:
+
+- Checks out the repository and installs uv with Astral's official standalone installer
+  (a shell step using `curl`, no Node.js), then verifies the installed version.
+- Installs dependencies from the committed `uv.lock` with a frozen lockfile
+  (`uv sync --frozen`). uv provides the Python version required by the project
+  configuration (`.python-version` / `requires-python`).
+- Runs `uv run pytest -q`.
+- Runs `uv run ruff check src tests`.
+
+The workflow requires no secrets or API keys; the tests use mocks and make no real
+external API calls.
 
 ## Current limitations
 
