@@ -59,11 +59,12 @@ def _split_message(text: str, limit: int = TELEGRAM_MAX_MESSAGE_LENGTH) -> list[
 async def send_travel_plan(
     ctx: Context[TelegramClient],
     text: str,
+    chat_id: str,
 ) -> dict[str, Any]:
-    """Send a formatted travel plan to the configured Telegram chat.
+    """Send a formatted travel plan to the given Telegram ``chat_id``.
 
-    The bot token and chat ID come from configuration, so only the complete,
-    already formatted plan is required. Plans longer than Telegram's
+    The bot token comes from server-side configuration (never the caller), while
+    the recipient is passed explicitly per request. Plans longer than Telegram's
     4096-character message limit are split into multiple messages. Returns a
     success result with the number of messages sent.
     """
@@ -71,7 +72,7 @@ async def send_travel_plan(
     chunks = _split_message(text)
     try:
         for chunk in chunks:
-            await client.send_message(chunk, parse_mode="HTML")
+            await client.send_message(chunk, chat_id, parse_mode="HTML")
     except TelegramError as exc:
         raise RuntimeError(f"Failed to send travel plan: {exc}") from exc
 

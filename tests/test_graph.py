@@ -35,6 +35,7 @@ def make_request() -> TravelRequest:
         return_date=date(2026, 12, 17),
         adults=1,
         currency="PLN",
+        telegram_chat_id="test-chat",
     )
 
 
@@ -175,7 +176,7 @@ def install_agents(
         ),
     )
 
-    async def fake_notification(_text: str) -> None:
+    async def fake_notification(_text: str, _chat_id: str) -> None:
         recorded.append("notify")
         if notification_error is not None:
             raise notification_error
@@ -303,6 +304,122 @@ async def test_notification_failure_is_separate(
     assert result["status"] == "completed"
     assert result["final_plan"] is not None
     assert any("Telegram notification failed" in error for error in result["errors"])
+
+
+@pytest.mark.asyncio
+async def test_notification_uses_request_chat_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_agents(monkeypatch)
+    sent_chat_ids: list[str] = []
+
+    async def capture(_text: str, chat_id: str) -> None:
+        sent_chat_ids.append(chat_id)
+
+    monkeypatch.setattr(nodes, "send_plan_notification", capture)
+
+    result = await invoke()
+
+    assert sent_chat_ids == ["test-chat"]
+    assert result["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_notification_skipped_without_chat_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_agents(monkeypatch)
+    sent_chat_ids: list[str] = []
+
+    async def capture(_text: str, chat_id: str) -> None:
+        sent_chat_ids.append(chat_id)
+
+    monkeypatch.setattr(nodes, "send_plan_notification", capture)
+    request = make_request().model_copy(update={"telegram_chat_id": None})
+
+    result = await graph.ainvoke(create_initial_state(request))
+
+    assert sent_chat_ids == []
+    assert result["final_plan"] is not None
+    assert result["status"] != "failed"
+
+
+@pytest.mark.asyncio
+async def test_global_chat_id_is_not_used_as_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "global-owner-chat")
+    install_agents(monkeypatch)
+    sent_chat_ids: list[str] = []
+
+    async def capture(_text: str, chat_id: str) -> None:
+        sent_chat_ids.append(chat_id)
+
+    monkeypatch.setattr(nodes, "send_plan_notification", capture)
+
+    await invoke()
+
+    assert sent_chat_ids == ["test-chat"]
+    assert "global-owner-chat" not in sent_chat_ids
+
+
+@pytest.mark.asyncio
+async def test_notification_is_sent_exactly_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_agents(monkeypatch)
+    sent_chat_ids: list[str] = []
+
+    async def capture(_text: str, chat_id: str) -> None:
+        sent_chat_ids.append(chat_id)
+
+    monkeypatch.setattr(nodes, "send_plan_notification", capture)
+
+    await invoke()
+
+    assert len(sent_chat_ids) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_bot_token_does_not_fail_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from travel_agent.integrations.telegram import TelegramError
+
+    install_agents(
+        monkeypatch,
+        notification_error=TelegramError(
+            "TELEGRAM_BOT_TOKEN is not configured. Set it in the environment or `.env`."
+        ),
+    )
+
+    result = await invoke()
+
+    assert result["status"] == "completed"
+    assert result["final_plan"] is not None
+    assert any("Telegram notification failed" in error for error in result["errors"])
+    assert any(
+        "could not be delivered via Telegram" in note for note in result["notes"]
+    )
+
+
+def test_route_after_finalize_requires_chat_id() -> None:
+    from langgraph.graph import END
+
+    from travel_agent.graph.builder import _route_after_finalize
+
+    request = make_request()
+    state = create_initial_state(request)
+    state["final_plan"] = TravelPlan(request=request, currency="PLN")
+    assert _route_after_finalize(state) == "notify_user"
+
+    state_without_chat = create_initial_state(
+        request.model_copy(update={"telegram_chat_id": None})
+    )
+    state_without_chat["final_plan"] = TravelPlan(request=request, currency="PLN")
+    assert _route_after_finalize(state_without_chat) == END
+
+    assert _route_after_finalize(create_initial_state(request)) == END
 
 
 @pytest.mark.asyncio

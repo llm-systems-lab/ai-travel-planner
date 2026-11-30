@@ -50,10 +50,12 @@ async def test_send_short_plan_sends_single_message() -> None:
     client.send_message.return_value = {"ok": True}
     ctx = _context(client)
 
-    result = await send_travel_plan(ctx=ctx, text="Trip plan")
+    result = await send_travel_plan(ctx=ctx, text="Trip plan", chat_id="chat-1")
 
     assert result == {"status": "sent", "parts": 1}
-    client.send_message.assert_awaited_once_with("Trip plan", parse_mode="HTML")
+    client.send_message.assert_awaited_once_with(
+        "Trip plan", "chat-1", parse_mode="HTML"
+    )
 
 
 @pytest.mark.asyncio
@@ -63,7 +65,7 @@ async def test_send_long_plan_splits_into_multiple_messages() -> None:
     ctx = _context(client)
 
     text = "A" * 5000
-    result = await send_travel_plan(ctx=ctx, text=text)
+    result = await send_travel_plan(ctx=ctx, text=text, chat_id="chat-1")
 
     chunks = _sent_chunks(client)
     assert result == {"status": "sent", "parts": 2}
@@ -80,7 +82,7 @@ async def test_split_prefers_newline_boundaries() -> None:
 
     line = "X" * 100
     text = "\n".join([line] * 50)
-    await send_travel_plan(ctx=ctx, text=text)
+    await send_travel_plan(ctx=ctx, text=text, chat_id="chat-1")
 
     chunks = _sent_chunks(client)
     assert len(chunks) >= 2
@@ -97,4 +99,4 @@ async def test_send_plan_error_is_wrapped() -> None:
     ctx = _context(client)
 
     with pytest.raises(RuntimeError, match="Failed to send travel plan"):
-        await send_travel_plan(ctx=ctx, text="Trip plan")
+        await send_travel_plan(ctx=ctx, text="Trip plan", chat_id="chat-1")

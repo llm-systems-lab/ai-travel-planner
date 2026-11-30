@@ -1841,10 +1841,10 @@ def _notification_server_params() -> StdioServerParameters:
     )
 
 
-async def send_plan_notification(text: str) -> None:
-    """Send plan text through the Travel Notification MCP server."""
+async def send_plan_notification(text: str, chat_id: str) -> None:
+    """Send plan text to ``chat_id`` through the Travel Notification MCP server."""
     async with MCPClient(_notification_server_params()) as client:
-        await client.call_tool("send_travel_plan", {"text": text})
+        await client.call_tool("send_travel_plan", {"text": text, "chat_id": chat_id})
 
 
 async def notify_user(state: TravelState) -> dict[str, Any]:
@@ -1859,8 +1859,14 @@ async def notify_user(state: TravelState) -> dict[str, Any]:
             "errors": ["No travel plan is available to notify."],
         }
 
+    chat_id = state["request"].telegram_chat_id
+    if not chat_id:
+        # No recipient was supplied for this request: skip delivery entirely and
+        # never fall back to the server-side configured chat ID.
+        return {"status": "completed"}
+
     try:
-        await send_plan_notification(_format_plan(plan))
+        await send_plan_notification(_format_plan(plan), chat_id)
     except Exception as exc:
         return {
             "status": "completed",

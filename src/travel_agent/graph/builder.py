@@ -15,8 +15,16 @@ from travel_agent.state import TravelState
 
 
 def _route_after_finalize(state: TravelState) -> str:
-    """Notify only when a usable plan was assembled."""
-    return "notify_user" if state.get("final_plan") is not None else END
+    """Notify only when a usable plan exists and a recipient was provided.
+
+    A missing ``telegram_chat_id`` skips the notification node entirely, so the
+    server-side configured chat ID is never used as a fallback for API requests.
+    """
+    request = state.get("request")
+    chat_id = getattr(request, "telegram_chat_id", None)
+    if state.get("final_plan") is not None and chat_id:
+        return "notify_user"
+    return END
 
 
 def build_graph() -> StateGraph[TravelState]:

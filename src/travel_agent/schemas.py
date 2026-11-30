@@ -38,6 +38,7 @@ class TravelRequest(BaseModel):
     hotel_preferences: list[str] = Field(default_factory=list)
     transport_preferences: list[str] = Field(default_factory=list)
     additional_notes: str | None = None
+    telegram_chat_id: str | None = None
 
     @field_validator("origin", "destination")
     @classmethod
@@ -46,6 +47,14 @@ class TravelRequest(BaseModel):
         if not stripped:
             raise ValueError("must not be empty or whitespace-only")
         return stripped
+
+    @field_validator("telegram_chat_id")
+    @classmethod
+    def _validate_telegram_chat_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
     @field_validator("children_ages")
     @classmethod

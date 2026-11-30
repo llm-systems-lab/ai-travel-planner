@@ -160,7 +160,7 @@ def test_create_trip_does_not_send_telegram(
 ) -> None:
     calls: list[str] = []
 
-    async def fake_notification(text: str) -> None:
+    async def fake_notification(text: str, chat_id: str) -> None:
         calls.append(text)
 
     from travel_agent.graph import nodes

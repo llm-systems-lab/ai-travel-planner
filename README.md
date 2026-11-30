@@ -145,8 +145,8 @@ source of truth):
 | `SERPAPI_API_KEY` | Yes | SerpApi key for flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geoapify key for geocoding, places, and airports |
 | `OPENROUTESERVICE_API_KEY` | Yes | OpenRouteService key for directions and distance matrices |
-| `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token |
-| `TELEGRAM_CHAT_ID` | Yes | Telegram chat ID that receives the plan |
+| `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token (server-side only; never sent to API callers) |
+| `TELEGRAM_CHAT_ID` | No | Default chat ID for server-side/script runs. **Not** used as a fallback for API requests, which must supply `telegram_chat_id` themselves. |
 | `LANGSMITH_TRACING` | No | Enables LangSmith tracing (`true`/`false`) |
 | `LANGSMITH_API_KEY` | No | LangSmith API key (if tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project name (if tracing) |
@@ -220,7 +220,9 @@ The endpoint invokes the existing LangGraph workflow asynchronously. The workflo
 notification of its own. Planning runs synchronously within the request and can take a
 while because it performs live flight, hotel, place, weather, and routing research.
 
-#### Example `curl` (Warsaw to London, December 15-18 2026, one adult)
+#### Example `curl` without a Telegram notification
+
+When `telegram_chat_id` is omitted, no notification is sent.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/trips \
@@ -235,6 +237,43 @@ curl -X POST http://127.0.0.1:8000/api/v1/trips \
     "travel_pace": "moderate"
   }'
 ```
+
+#### Example `curl` with a Telegram notification
+
+Provide your own `telegram_chat_id` to have the plan delivered to that chat:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/trips \
+  -H "Content-Type: application/json" \
+  -d '{
+    "origin": "Warsaw, Poland",
+    "destination": "London, United Kingdom",
+    "departure_date": "2026-12-15",
+    "return_date": "2026-12-18",
+    "adults": 1,
+    "interests": ["history", "architecture", "museums", "local food"],
+    "travel_pace": "moderate",
+    "telegram_chat_id": "123456789"
+  }'
+```
+
+### Telegram notifications
+
+- The recipient is taken from the request's optional `telegram_chat_id`. If it is missing,
+  the notification step is skipped entirely.
+- The bot token is configured **only on the server** (`TELEGRAM_BOT_TOKEN` in the server's
+  environment). API callers never provide or see it.
+- For API requests the server **never** falls back to the globally configured
+  `TELEGRAM_CHAT_ID`; a request without `telegram_chat_id` does not send anything, so a
+  public caller cannot accidentally message the project owner's chat.
+- If the server's bot token is missing, planning still succeeds and the plan is returned;
+  the delivery failure is reported only as a note/error on the plan.
+- Exactly one notification is sent per request.
+
+To find your own chat ID, message your bot on Telegram and then call
+`https://api.telegram.org/bot<YOUR_BOT_TOKEN>/getUpdates`; the numeric `chat.id` in the
+response (for example `123456789`) is the value to pass as `telegram_chat_id`. Never commit
+real tokens or chat IDs.
 
 #### Request body (`TravelRequest`)
 
@@ -252,7 +291,8 @@ curl -X POST http://127.0.0.1:8000/api/v1/trips \
   "travel_pace": "moderate",
   "hotel_preferences": ["central"],
   "transport_preferences": [],
-  "additional_notes": "Prefer walking where practical."
+  "additional_notes": "Prefer walking where practical.",
+  "telegram_chat_id": null
 }
 ```
 
