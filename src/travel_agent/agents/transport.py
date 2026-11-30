@@ -8,7 +8,6 @@ The agent reuses the existing Travel Search MCP Server (``search_flights`` and
 
 import logging
 import os
-from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
@@ -18,11 +17,12 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.paths import project_root
 from travel_agent.schemas import FlightOption, HotelOption
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = project_root()
 
 FLIGHT_TOOL_NAME = "travel-search_search_flights"
 
@@ -118,7 +118,15 @@ def _server_config(module: str) -> dict[str, Any]:
     """
     return {
         "command": "uv",
-        "args": ["run", "--project", str(PROJECT_ROOT), "python", "-m", module],
+        "args": [
+            "run",
+            "--no-sync",
+            "--project",
+            str(PROJECT_ROOT),
+            "python",
+            "-m",
+            module,
+        ],
         "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
     }
 

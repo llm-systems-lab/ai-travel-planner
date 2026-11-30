@@ -3344,3 +3344,13 @@ def test_build_travel_plan_keeps_distinct_missing_notes() -> None:
     assert any("No hotel options are available" in note for note in notes)
     assert any("No weather forecast is available" in note for note in notes)
     assert any("No attractions or restaurants are available" in note for note in notes)
+
+
+def test_mcp_server_params_use_no_sync() -> None:
+    for params in (
+        nodes._geography_server_params(),
+        nodes._notification_server_params(),
+    ):
+        assert params.command == "uv"
+        assert "--project" in params.args
+        assert "--no-sync" in params.args

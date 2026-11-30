@@ -7,7 +7,6 @@ MCP adapter (:class:`langchain.mcp.MCPAdapter`, built on FastMCP).
 """
 
 import os
-from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
@@ -18,9 +17,10 @@ from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
 from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
+from travel_agent.paths import project_root
 from travel_agent.schemas import Place, WeatherForecast
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = project_root()
 
 TRAVEL_DISCOVERY_SERVER = "travel-discovery"
 TRAVEL_CONDITIONS_SERVER = "travel-conditions"
@@ -115,6 +115,7 @@ def _server_config(server_name: str, module: str) -> dict[str, Any]:
                 "command": "uv",
                 "args": [
                     "run",
+                    "--no-sync",
                     "--project",
                     str(PROJECT_ROOT),
                     "python",

@@ -92,6 +92,7 @@ def test_build_mcp_config_targets_travel_search() -> None:
 
     assert server["command"] == "uv"
     assert "--project" in server["args"]
+    assert "--no-sync" in server["args"]
     assert "travel_agent.mcp_servers.travel_search.server" in server["args"]
     assert server["env"]["PYTHONPATH"] == str(transport.PROJECT_ROOT / "src")
 
@@ -101,6 +102,7 @@ def test_build_mcp_config_includes_travel_discovery() -> None:
     discovery = config["mcpServers"]["travel-discovery"]
 
     assert discovery["command"] == "uv"
+    assert "--no-sync" in discovery["args"]
     assert "travel_agent.mcp_servers.travel_discovery.server" in discovery["args"]
     assert discovery["env"]["PYTHONPATH"] == str(transport.PROJECT_ROOT / "src")
 

@@ -80,9 +80,6 @@ target/
 profile_default/
 ipython_config.py
 
-# pyenv
-.python-version
-
 # pipenv
 Pipfile.lock
 
@@ -148,4 +145,3 @@ cython_debug/
 
 # uv
 .uv/
-uv.lock

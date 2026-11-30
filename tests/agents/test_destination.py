@@ -98,9 +98,11 @@ def test_build_mcp_configs_target_both_servers() -> None:
 
     assert discovery["command"] == "uv"
     assert "--project" in discovery["args"]
+    assert "--no-sync" in discovery["args"]
     assert "travel_agent.mcp_servers.travel_discovery.server" in discovery["args"]
     assert discovery["env"]["PYTHONPATH"] == str(destination.PROJECT_ROOT / "src")
     assert conditions["command"] == "uv"
+    assert "--no-sync" in conditions["args"]
     assert "travel_agent.mcp_servers.travel_conditions.server" in conditions["args"]
 
 

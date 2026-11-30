@@ -16,7 +16,6 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, TypeGuard
 
 from mcp import StdioServerParameters
@@ -37,6 +36,7 @@ from travel_agent.itinerary import (
     validate_itinerary,
 )
 from travel_agent.mcp_client import MCPClient
+from travel_agent.paths import project_root
 from travel_agent.places import (
     STATUS_VALID,
     allows_llm_fallback,
@@ -58,7 +58,7 @@ from travel_agent.state import TravelState
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = project_root()
 
 NOTIFICATION_SERVER_MODULE = "travel_agent.mcp_servers.travel_notification.server"
 
@@ -887,6 +887,7 @@ def _geography_server_params() -> StdioServerParameters:
         command="uv",
         args=[
             "run",
+            "--no-sync",
             "--project",
             str(PROJECT_ROOT),
             "python",
@@ -1831,6 +1832,7 @@ def _notification_server_params() -> StdioServerParameters:
         command="uv",
         args=[
             "run",
+            "--no-sync",
             "--project",
             str(PROJECT_ROOT),
             "python",
