@@ -130,6 +130,7 @@ class Place(BaseModel):
     website: str | None = None
     estimated_visit_duration_minutes: int | None = Field(default=None, ge=0)
     source_categories: list[str] | None = None
+    coordinates_verified: bool = False
 
 
 class DailyWeather(BaseModel):
@@ -166,6 +167,7 @@ class ItineraryActivity(BaseModel):
     location: str | None = None
     latitude: Latitude | None = None
     longitude: Longitude | None = None
+    coordinates_verified: bool = False
     duration_minutes: int | None = Field(default=None, ge=0)
     travel_distance_km: float | None = Field(default=None, ge=0)
     travel_duration_minutes: int | None = Field(default=None, ge=0)

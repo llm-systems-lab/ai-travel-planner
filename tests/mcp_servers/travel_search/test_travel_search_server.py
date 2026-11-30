@@ -91,6 +91,29 @@ async def test_search_flights_omits_return_date() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_flights_forwards_comma_separated_airport_codes() -> None:
+    client = AsyncMock()
+    client.search_flights.return_value = {"best_flights": []}
+    ctx = _context(client)
+
+    await search_flights(
+        departure_id="LHR,LGW,STN",
+        arrival_id="CDG,ORY",
+        outbound_date="2026-12-15",
+        ctx=ctx,
+    )
+
+    # Multiple discovered airports are forwarded in a single search, unchanged.
+    client.search_flights.assert_awaited_once_with(
+        departure_id="LHR,LGW,STN",
+        arrival_id="CDG,ORY",
+        outbound_date="2026-12-15",
+        return_date=None,
+        type=2,
+    )
+
+
+@pytest.mark.asyncio
 async def test_search_hotels_calls_client() -> None:
     client = AsyncMock()
     client.search_hotels.return_value = {"properties": []}

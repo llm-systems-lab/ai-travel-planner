@@ -96,8 +96,37 @@ def test_build_mcp_config_targets_travel_search() -> None:
     assert server["env"]["PYTHONPATH"] == str(transport.PROJECT_ROOT / "src")
 
 
+def test_build_mcp_config_includes_travel_discovery() -> None:
+    config = build_mcp_config()
+    discovery = config["mcpServers"]["travel-discovery"]
+
+    assert discovery["command"] == "uv"
+    assert "travel_agent.mcp_servers.travel_discovery.server" in discovery["args"]
+    assert discovery["env"]["PYTHONPATH"] == str(transport.PROJECT_ROOT / "src")
+
+
 def test_expected_tool_names() -> None:
-    assert set(EXPECTED_TOOL_NAMES) == {"search_flights", "search_hotels"}
+    assert set(EXPECTED_TOOL_NAMES) == {
+        "travel-discovery_geocode",
+        "travel-discovery_search_airports",
+        "travel-search_search_flights",
+        "travel-search_search_hotels",
+    }
+
+
+def test_system_prompt_describes_airport_discovery_workflow() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "travel-discovery_geocode" in lowered
+    assert "travel-discovery_search_airports" in lowered
+    assert "travel-search_search_flights" in lowered
+    assert "travel-search_search_hotels" in lowered
+    assert "geocode the origin city" in lowered
+    assert "geocode the destination city" in lowered
+    assert "iata_codes" in lowered
+    assert "commas for `departure_id`" in lowered
+    assert "commas for `arrival_id`" in lowered
+    # Airport discovery failure must not block the hotel search.
+    assert "continue with the hotel search" in lowered
 
 
 @pytest.mark.asyncio
@@ -105,8 +134,10 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tools = [
-        FakeTool("search_flights"),
-        FakeTool("search_hotels"),
+        FakeTool("travel-discovery_geocode"),
+        FakeTool("travel-discovery_search_airports"),
+        FakeTool("travel-search_search_flights"),
+        FakeTool("travel-search_search_hotels"),
         FakeTool("unexpected_tool"),
     ]
     captured = install_fake_adapter(monkeypatch, tools)
@@ -137,8 +168,10 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
     assert agent is sentinel_agent
     assert captured["model"] is sentinel_model
     assert [tool.name for tool in captured["tools"]] == [
-        "search_flights",
-        "search_hotels",
+        "travel-discovery_geocode",
+        "travel-discovery_search_airports",
+        "travel-search_search_flights",
+        "travel-search_search_hotels",
     ]
     assert captured["system_prompt"] == SYSTEM_PROMPT
     assert captured["response_format"] is TransportResponse
@@ -151,11 +184,33 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
 async def test_create_transport_agent_missing_tool_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    install_fake_adapter(monkeypatch, [FakeTool("search_flights")])
+    install_fake_adapter(monkeypatch, [FakeTool("travel-search_search_flights")])
     monkeypatch.setattr(transport, "build_gemini_model", lambda: object())
 
-    with pytest.raises(RuntimeError, match="missing expected tools"):
+    with pytest.raises(RuntimeError, match="missing expected tools") as excinfo:
         await create_transport_agent()
+
+    message = str(excinfo.value)
+    assert "travel-discovery_geocode" in message
+    assert "travel-discovery_search_airports" in message
+    assert "travel-search_search_hotels" in message
+
+
+@pytest.mark.asyncio
+async def test_create_transport_agent_accepts_prefixed_tool_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tools = [
+        FakeTool("travel-discovery_geocode"),
+        FakeTool("travel-discovery_search_airports"),
+        FakeTool("travel-search_search_flights"),
+        FakeTool("travel-search_search_hotels"),
+    ]
+    install_fake_adapter(monkeypatch, tools)
+    monkeypatch.setattr(transport, "build_gemini_model", lambda: object())
+    monkeypatch.setattr(transport, "create_agent", lambda *a, **k: object())
+
+    assert await create_transport_agent() is not None
 
 
 @pytest.mark.asyncio
@@ -167,3 +222,58 @@ async def test_create_transport_agent_propagates_mcp_errors(
 
     with pytest.raises(RuntimeError, match="mcp connect failed"):
         await create_transport_agent()
+
+
+@pytest.mark.asyncio
+async def test_flight_tool_logging_wraps_and_delegates(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from langchain_core.tools import StructuredTool
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_search_flights(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return "ok"
+
+    tool = StructuredTool.from_function(
+        coroutine=fake_search_flights,
+        name=transport.FLIGHT_TOOL_NAME,
+        description="fake",
+    )
+    wrapped = transport._with_flight_logging(tool)
+
+    with caplog.at_level("INFO", logger="travel_agent.agents.transport"):
+        result = await wrapped.coroutine(  # type: ignore[union-attr]
+            departure_id="WAW",
+            arrival_id="LHR",
+            outbound_date="2026-12-15",
+            return_date="2026-12-18",
+        )
+
+    assert result == "ok"
+    assert calls == [
+        {
+            "departure_id": "WAW",
+            "arrival_id": "LHR",
+            "outbound_date": "2026-12-15",
+            "return_date": "2026-12-18",
+        }
+    ]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "departure_id=WAW" in message
+        and "arrival_id=LHR" in message
+        and "trip_type=round_trip" in message
+        for message in messages
+    )
+
+
+def test_flight_tool_logging_leaves_other_tools_unchanged() -> None:
+    class FakeTool:
+        name = "travel-search_search_hotels"
+        coroutine = object()
+
+    tool = FakeTool()
+
+    assert transport._with_flight_logging(tool) is tool

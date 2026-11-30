@@ -67,6 +67,32 @@ async def test_search_flights_omits_return_date_when_not_provided() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_flights_logs_sanitized_params_without_api_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"best_flights": []})
+
+    with caplog.at_level("INFO", logger="travel_agent.integrations.serpapi.client"):
+        async with make_client(handler) as client:
+            await client.search_flights(
+                departure_id="WAW",
+                arrival_id="LHR",
+                outbound_date="2026-12-15",
+                return_date="2026-12-18",
+            )
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "departure_id=WAW" in message
+        and "arrival_id=LHR" in message
+        and "type=1" in message
+        for message in messages
+    )
+    assert not any("test-key" in message for message in messages)
+
+
+@pytest.mark.asyncio
 async def test_search_hotels_sends_expected_params() -> None:
     captured: dict[str, str] = {}
 

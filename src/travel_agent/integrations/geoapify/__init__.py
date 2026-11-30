@@ -1,6 +1,7 @@
 """Geoapify integration for the Travel Planning Agent."""
 
 from travel_agent.integrations.geoapify.categories import (
+    AIRPORT_CATEGORY,
     ATTRACTION_CATEGORIES,
     MUSEUM_CATEGORY,
     RESTAURANT_CATEGORIES,
@@ -9,6 +10,7 @@ from travel_agent.integrations.geoapify.categories import (
 from travel_agent.integrations.geoapify.client import GeoapifyClient, GeoapifyError
 
 __all__ = [
+    "AIRPORT_CATEGORY",
     "ATTRACTION_CATEGORIES",
     "MUSEUM_CATEGORY",
     "RESTAURANT_CATEGORIES",

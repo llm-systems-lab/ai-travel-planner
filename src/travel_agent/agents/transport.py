@@ -1,10 +1,12 @@
-"""Transport Agent: flight and hotel research via the Travel Search MCP server.
+"""Transport Agent: flight and hotel research via MCP servers.
 
 The agent reuses the existing Travel Search MCP Server (``search_flights`` and
-``search_hotels``) through the installed LangChain MCP adapter
+``search_hotels``) and the Travel Discovery MCP Server (``geocode`` and
+``search_airports``) through the installed LangChain MCP adapter
 (:class:`langchain.mcp.MCPAdapter`, built on FastMCP).
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -18,9 +20,20 @@ from pydantic import BaseModel, Field
 from travel_agent.config import Settings, get_settings
 from travel_agent.schemas import FlightOption, HotelOption
 
+logger = logging.getLogger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-EXPECTED_TOOL_NAMES = ("search_flights", "search_hotels")
+FLIGHT_TOOL_NAME = "travel-search_search_flights"
+
+# The adapter exposes a multi-server MCPConfig as one FastMCP client group, so
+# tool names are prefixed with the server name (``<server>_<tool>``).
+EXPECTED_TOOL_NAMES = (
+    "travel-discovery_geocode",
+    "travel-discovery_search_airports",
+    "travel-search_search_flights",
+    "travel-search_search_hotels",
+)
 
 
 class TransportResponse(BaseModel):
@@ -32,15 +45,38 @@ class TransportResponse(BaseModel):
 
 
 SYSTEM_PROMPT = (
-    "You are the Transport Agent for an AI travel planner. You are responsible "
-    "exclusively for flights and hotels, using only the `search_flights` and "
-    "`search_hotels` tools.\n\n"
+    "You are the Transport Agent for an AI travel planner. You research "
+    "flights and hotels only, in this order, using the available tools.\n\n"
+    "Workflow:\n"
+    "1. Geocode the origin city with `travel-discovery_geocode` to get its "
+    "coordinates.\n"
+    "2. Geocode the destination city with `travel-discovery_geocode` to get its "
+    "coordinates.\n"
+    "3. Search international airports near the origin with "
+    "`travel-discovery_search_airports`, passing the origin city name as "
+    "`city`.\n"
+    "4. Search international airports near the destination with "
+    "`travel-discovery_search_airports`, passing the destination city name as "
+    "`city`.\n"
+    "5. Use the `iata_codes` returned by each `travel-discovery_search_airports` "
+    "call. Use every airport that has a valid IATA code and never invent or "
+    "hardcode airport codes. Join the origin codes with commas for "
+    "`departure_id`, and the destination codes with commas for `arrival_id`.\n"
+    "6. Search flights with `travel-search_search_flights` using those "
+    "comma-separated codes and the exact trip dates; do not issue one search per "
+    "airport combination.\n"
+    "7. Search hotels with `travel-search_search_hotels` using the exact "
+    "destination and stay dates.\n"
+    "8. Return flights, hotels and notes in the structured response.\n\n"
     "Rules:\n"
-    "- Search flights using the exact origin, destination and dates in the "
-    "request; never silently substitute approximate dates.\n"
-    "- Search hotels using the exact destination and stay dates.\n"
     "- Respect the passenger count and children's ages when the tool supports "
     "them, and the requested currency and hotel preferences where supported.\n"
+    "- If airport discovery fails for one or both cities, record a clear note, "
+    "do not invent or substitute airport codes, and continue with the hotel "
+    "search; if no airport codes are available, skip the flight search and say "
+    "so in the notes.\n"
+    "- If a flight search returns no offers, record that and continue with the "
+    "hotel search; never repeat the same flight search.\n"
     "- Never invent flight or hotel information, prices, ratings or booking "
     "URLs; report only what the tools return.\n"
     "- For each hotel, copy the property's `link` into `website_url` exactly as "
@@ -74,41 +110,72 @@ def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerative
     )
 
 
-def build_mcp_config() -> dict[str, Any]:
-    """Reuse the working MCPAdapter configuration for the Travel Search server.
+def _server_config(module: str) -> dict[str, Any]:
+    """Build a stdio MCP server config for a ``travel_agent`` server module.
 
-    The server runs from the project root via ``uv run --project`` and the src
-    layout is added to ``PYTHONPATH`` so it can import ``travel_agent``.
+    Servers run from the project root via ``uv run --project`` and the src
+    layout is added to ``PYTHONPATH`` so they can import ``travel_agent``.
     """
     return {
+        "command": "uv",
+        "args": ["run", "--project", str(PROJECT_ROOT), "python", "-m", module],
+        "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+    }
+
+
+def build_mcp_config() -> dict[str, Any]:
+    """MCPAdapter configuration for the Travel Search and Travel Discovery servers."""
+    return {
         "mcpServers": {
-            "travel-search": {
-                "command": "uv",
-                "args": [
-                    "run",
-                    "--project",
-                    str(PROJECT_ROOT),
-                    "python",
-                    "-m",
-                    "travel_agent.mcp_servers.travel_search.server",
-                ],
-                "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
-            }
+            "travel-search": _server_config(
+                "travel_agent.mcp_servers.travel_search.server"
+            ),
+            "travel-discovery": _server_config(
+                "travel_agent.mcp_servers.travel_discovery.server"
+            ),
         }
     }
 
 
 def _select_expected_tools(tools: list[BaseTool]) -> list[BaseTool]:
-    """Return only the two expected tools, or raise if either is missing."""
+    """Return only the expected tools, or raise if any is missing."""
     available = {tool.name for tool in tools}
     missing = [name for name in EXPECTED_TOOL_NAMES if name not in available]
     if missing:
         available_text = ", ".join(sorted(available)) or "none"
         raise RuntimeError(
-            "Travel Search MCP server is missing expected tools: "
+            "Transport MCP servers are missing expected tools: "
             f"{', '.join(missing)} (available: {available_text})."
         )
     return [tool for tool in tools if tool.name in EXPECTED_TOOL_NAMES]
+
+
+def _with_flight_logging(tool: BaseTool) -> BaseTool:
+    """Temporarily log the exact arguments the agent passes to the flight tool.
+
+    Wraps the tool coroutine so the values are logged as actually invoked, not
+    as inferred from the prompt. Only the flight tool is wrapped.
+    """
+    if tool.name != FLIGHT_TOOL_NAME:
+        return tool
+    coroutine = getattr(tool, "coroutine", None)
+    if coroutine is None:
+        return tool
+
+    async def logged(*args: Any, **kwargs: Any) -> Any:
+        return_date = kwargs.get("return_date")
+        logger.info(
+            "search_flights invoked: departure_id=%s arrival_id=%s "
+            "outbound_date=%s return_date=%s trip_type=%s",
+            kwargs.get("departure_id"),
+            kwargs.get("arrival_id"),
+            kwargs.get("outbound_date"),
+            return_date,
+            "round_trip" if return_date else "one_way",
+        )
+        return await coroutine(*args, **kwargs)
+
+    return tool.model_copy(update={"coroutine": logged})
 
 
 async def create_transport_agent() -> Any:
@@ -121,7 +188,10 @@ async def create_transport_agent() -> Any:
     model = build_gemini_model()
 
     async with MCPAdapter(build_mcp_config()) as adapter:
-        tools = _select_expected_tools(await adapter.list_tools())
+        tools = [
+            _with_flight_logging(tool)
+            for tool in _select_expected_tools(await adapter.list_tools())
+        ]
         agent = create_agent(
             model,
             tools=tools,

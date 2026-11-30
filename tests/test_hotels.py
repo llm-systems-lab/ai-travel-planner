@@ -360,3 +360,21 @@ def test_hotels_from_tool_messages_skips_invalid_records() -> None:
     message = SimpleNamespace(content=json.dumps({"hotels": [{"name": "Bad"}]}))
 
     assert hotels_from_tool_messages([message]) == []
+
+
+def test_hotels_from_tool_messages_reads_content_blocks() -> None:
+    record = {
+        "name": "Central Hotel",
+        "currency": "USD",
+        "check_in_date": "2026-12-15",
+        "check_out_date": "2026-12-18",
+        "price_per_night": "120",
+    }
+    # The installed LangChain MCP adapter delivers content as content blocks.
+    message = SimpleNamespace(
+        content=[{"type": "text", "text": json.dumps({"hotels": [record]})}]
+    )
+
+    hotels = hotels_from_tool_messages([message])
+
+    assert [hotel.name for hotel in hotels] == ["Central Hotel"]

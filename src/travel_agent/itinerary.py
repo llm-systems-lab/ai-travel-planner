@@ -178,11 +178,11 @@ def _invalid_reason(
     """Return why the activity is invalid, or ``None`` when it is valid.
 
     Times are compared as unbounded minutes since midnight so that buffers and
-    travel time crossing midnight are handled correctly. An activity's
-    ``travel_duration_minutes`` describes the travel needed to reach it from the
-    previous activity, so it is added to the previous end when checking for an
-    overlap; when the overlap is caused by that transfer, the conflicting
-    activity is named in the message.
+    travel time crossing midnight are handled correctly. A plain temporal overlap
+    (this activity starts before the previous one ends) is always invalid. A
+    walking transfer only extends that window when its duration is *known*; an
+    unknown duration is never treated as zero — it cannot make the schedule
+    invalid, and is reported separately by :func:`_unknown_transfer_warning`.
     """
     start = _start_minutes(activity)
     end = _end_minutes(activity)
@@ -190,16 +190,21 @@ def _invalid_reason(
         return "has no valid start and end time"
     if end <= start:
         return "ends before it starts"
-    travel = activity.travel_duration_minutes or 0
-    if previous_end is not None and start < previous_end + travel:
-        if previous_name is not None and travel > 0 and start >= previous_end:
-            return (
-                f"overlaps because it needs {travel} min to walk from "
-                f"'{previous_name}' before it starts"
-            )
-        if previous_name is not None:
-            return f"overlaps the previous activity '{previous_name}'"
-        return "overlaps the previous activity"
+    travel = activity.travel_duration_minutes
+    if previous_end is not None:
+        if start < previous_end:
+            if previous_name is not None:
+                return f"overlaps the previous activity '{previous_name}'"
+            return "overlaps the previous activity"
+        if travel is not None and start < previous_end + travel:
+            if previous_name is not None and travel > 0:
+                return (
+                    f"overlaps because it needs {travel} min to walk from "
+                    f"'{previous_name}' before it starts"
+                )
+            if previous_name is not None:
+                return f"overlaps the previous activity '{previous_name}'"
+            return "overlaps the previous activity"
     if day == request.departure_date and arrival is not None:
         earliest = arrival + ARRIVAL_BUFFER_MINUTES
         if start < earliest:
@@ -279,6 +284,39 @@ def _gap_warning(
     if gap > max_gap:
         return f"leaves a {gap}-minute gap after the previous activity"
     return None
+
+
+def _unknown_transfer_warning(
+    previous: ItineraryActivity | None,
+    activity: ItineraryActivity,
+    day: date,
+) -> str | None:
+    """Warn when a walking transfer between two located activities is unknown.
+
+    Routing is skipped when coordinates are unverified (or ORS data is missing),
+    so ``travel_duration_minutes`` stays ``None``. The duration is not treated as
+    zero: the schedule is not rejected, but the unverified transfer is reported
+    so it is not silently accepted. Pairs without coordinates for either
+    endpoint are not reported, since no walking transfer is assumed.
+    """
+    if previous is None or activity.travel_duration_minutes is not None:
+        return None
+    if (
+        previous.latitude is None
+        or previous.longitude is None
+        or activity.latitude is None
+        or activity.longitude is None
+    ):
+        return None
+    if previous.coordinates_verified and activity.coordinates_verified:
+        reason = "route data unavailable"
+    else:
+        reason = "unverified coordinates"
+    return (
+        f"Activity '{activity.name}' on {day}: the walking transfer from "
+        f"'{previous.name}' could not be verified ({reason}); its duration is "
+        "unknown."
+    )
 
 
 def _flight_notes(flights: list[FlightOption], request: TravelRequest) -> list[str]:
@@ -390,6 +428,14 @@ def validate_itinerary(
             gap = _gap_warning(previous_activity, activity, max_gap)
             if gap is not None:
                 issues.append(f"Activity '{activity.name}' on {trip_date} {gap}.")
+
+            # Diagnostic note (not an issue): an unknown transfer is not treated
+            # as zero and does not invalidate the activity.
+            transfer_warning = _unknown_transfer_warning(
+                previous_activity, activity, trip_date
+            )
+            if transfer_warning is not None:
+                notes.append(transfer_warning)
 
             activities.append(activity)
             end = _end_minutes(activity) or 0

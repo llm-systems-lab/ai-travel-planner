@@ -584,8 +584,20 @@ def _two_activity_day(day: int = 16) -> ItineraryDay:
         date=date(2026, 12, day),
         title="Day",
         activities=[
-            ItineraryActivity(name="A", category="c", latitude=51.5, longitude=-0.1),
-            ItineraryActivity(name="B", category="c", latitude=51.6, longitude=-0.2),
+            ItineraryActivity(
+                name="A",
+                category="c",
+                latitude=51.5,
+                longitude=-0.1,
+                coordinates_verified=True,
+            ),
+            ItineraryActivity(
+                name="B",
+                category="c",
+                latitude=51.6,
+                longitude=-0.2,
+                coordinates_verified=True,
+            ),
         ],
     )
 
@@ -655,9 +667,27 @@ async def test_apply_routes_only_uses_consecutive_pairs(
         date=date(2026, 12, 16),
         title="Day",
         activities=[
-            ItineraryActivity(name="A", category="c", latitude=51.5, longitude=-0.1),
-            ItineraryActivity(name="B", category="c", latitude=51.6, longitude=-0.2),
-            ItineraryActivity(name="C", category="c", latitude=51.7, longitude=-0.3),
+            ItineraryActivity(
+                name="A",
+                category="c",
+                latitude=51.5,
+                longitude=-0.1,
+                coordinates_verified=True,
+            ),
+            ItineraryActivity(
+                name="B",
+                category="c",
+                latitude=51.6,
+                longitude=-0.2,
+                coordinates_verified=True,
+            ),
+            ItineraryActivity(
+                name="C",
+                category="c",
+                latitude=51.7,
+                longitude=-0.3,
+                coordinates_verified=True,
+            ),
         ],
     )
 
@@ -1049,12 +1079,14 @@ async def test_itinerary_agent_backfills_coordinates_before_routes(
             category="tourism.attraction",
             latitude=51.5081,
             longitude=-0.0759,
+            coordinates_verified=True,
         ),
         Place(
             name="British Museum",
             category="tourism.attraction",
             latitude=51.5194,
             longitude=-0.1270,
+            coordinates_verified=True,
         ),
     ]
 
@@ -1504,7 +1536,25 @@ async def test_itinerary_agent_ors_failure_is_graceful(
     monkeypatch.setattr(nodes, "MCPClient", FakeMCPClient)
     monkeypatch.setattr(nodes, "_fetch_matrix", failing_fetch)
 
-    result = await nodes.itinerary_agent(make_research_state())
+    state = make_research_state()
+    state["places"] = [
+        Place(
+            name="A",
+            category="c",
+            latitude=51.5,
+            longitude=-0.1,
+            coordinates_verified=True,
+        ),
+        Place(
+            name="B",
+            category="c",
+            latitude=51.6,
+            longitude=-0.2,
+            coordinates_verified=True,
+        ),
+    ]
+
+    result = await nodes.itinerary_agent(state)
 
     day = next(day for day in result["itinerary"] if day.date == date(2026, 12, 16))
     assert [activity.name for activity in day.activities] == ["A", "B"]
@@ -2376,6 +2426,7 @@ def _route_activity(
     duration: int | None = None,
     latitude: float | None = None,
     longitude: float | None = None,
+    verified: bool = True,
 ) -> ItineraryActivity:
     return ItineraryActivity(
         name=name,
@@ -2386,6 +2437,7 @@ def _route_activity(
         travel_duration_minutes=duration,
         latitude=latitude,
         longitude=longitude,
+        coordinates_verified=verified,
     )
 
 
@@ -3034,3 +3086,144 @@ def test_build_travel_plan_runs_quality_assessment_on_final_plan() -> None:
     plan = nodes.build_travel_plan(state)
 
     assert any("No activities were planned for 2026-12-16" in n for n in plan.notes)
+
+
+@pytest.mark.asyncio
+async def test_apply_routes_skips_unverified_coordinates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1, verified=False),
+            _route_activity("B", latitude=51.6, longitude=-0.2, verified=False),
+        ],
+    )
+    calls: list[Any] = []
+
+    async def fake_fetch(
+        client: Any, coordinates: list[tuple[float, float]]
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        calls.append(coordinates)
+        size = len(coordinates)
+        return (
+            [[0.0 if i == j else 1000.0 for j in range(size)] for i in range(size)],
+            [[0.0 if i == j else 600.0 for j in range(size)] for i in range(size)],
+        )
+
+    monkeypatch.setattr(nodes, "_fetch_matrix", fake_fetch)
+
+    updated, notes = await nodes._apply_routes([day])
+
+    assert calls == []
+    assert updated[0].activities[1].travel_distance_km is None
+    assert any("unverified" in note for note in notes)
+
+
+def test_day_route_coverage_reports_unverified_coordinates() -> None:
+    day = ItineraryDay(
+        date=date(2026, 12, 16),
+        title="Day",
+        activities=[
+            _route_activity("A", latitude=51.5, longitude=-0.1, verified=False),
+            _route_activity("B", latitude=51.6, longitude=-0.2, verified=False),
+        ],
+    )
+
+    routed, expected, missing = nodes._day_route_coverage(day)
+
+    assert (routed, expected) == (0, 1)
+    assert missing == ['"B" (from "A": unverified coordinates)']
+
+
+def test_route_observability_note_mentions_verified_counts() -> None:
+    note = nodes._route_observability_note(2, 2, 2, 1, 1)
+
+    assert "2 with coordinates (2 verified)" in note
+    assert "1 route(s) calculated" in note
+
+
+def test_build_travel_plan_drops_false_no_travel_claim() -> None:
+    state = create_initial_state(make_request())
+    state["notes"] = ["No travel durations or distances have been calculated."]
+    state["itinerary"] = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                _route_activity("A", time="09:00", end_time="10:00"),
+                _route_activity(
+                    "B",
+                    time="10:30",
+                    end_time="11:00",
+                    distance=0.9,
+                    duration=12,
+                ),
+            ],
+        )
+    ]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert not any("have been calculated" in note for note in plan.notes)
+
+
+def test_build_travel_plan_keeps_no_travel_claim_without_routes() -> None:
+    state = create_initial_state(make_request())
+    state["notes"] = ["No travel durations or distances have been calculated."]
+    state["itinerary"] = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[_route_activity("A", time="09:00", end_time="10:00")],
+        )
+    ]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert any("have been calculated" in note for note in plan.notes)
+
+
+def test_build_travel_plan_keeps_route_calculation_note() -> None:
+    state = create_initial_state(make_request())
+    state["notes"] = ["Route calculation: 1 route(s) calculated."]
+    state["itinerary"] = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day",
+            activities=[
+                _route_activity("A", time="09:00", end_time="10:00"),
+                _route_activity(
+                    "B", time="10:30", end_time="11:00", distance=0.9, duration=12
+                ),
+            ],
+        )
+    ]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert any("Route calculation" in note for note in plan.notes)
+
+
+def test_build_travel_plan_collapses_missing_flight_notes() -> None:
+    state = create_initial_state(make_request())
+    state["notes"] = ["No flights were found for the requested route and dates."]
+
+    plan = nodes.build_travel_plan(state)
+
+    flight_notes = [note for note in plan.notes if "no flight" in note.lower()]
+    assert len(flight_notes) == 1
+    assert "requested route and dates" in flight_notes[0]
+
+
+def test_build_travel_plan_keeps_distinct_missing_notes() -> None:
+    state = create_initial_state(make_request())
+
+    plan = nodes.build_travel_plan(state)
+
+    notes = plan.notes
+    assert any("No flight options are available" in note for note in notes)
+    assert any("No hotel options are available" in note for note in notes)
+    assert any("No weather forecast is available" in note for note in notes)
+    assert any("No attractions or restaurants are available" in note for note in notes)

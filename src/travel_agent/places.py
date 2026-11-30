@@ -20,8 +20,8 @@ PLACE_SEARCH_TOOLS = ("search_attractions", "search_restaurants", "search_places
 
 # Outcome of scanning the agent's tool messages for place-search results.
 STATUS_NOT_CALLED = "not_called"  # no place-search tool was invoked
-STATUS_FAILED = "failed"  # place searches ran but returned no usable payload
-STATUS_INVALID = "invalid"  # searches succeeded but no feature was usable
+STATUS_FAILED = "failed"  # place searches ran but returned no payload at all
+STATUS_INVALID = "invalid"  # a payload was received but was unusable/unreadable
 STATUS_VALID = "valid"  # at least one place was extracted
 
 # Canonical category priority, most identity-defining first. ``entertainment.museum``
@@ -36,15 +36,15 @@ _CATEGORY_PRIORITY = (
 
 _STATUS_NOTES = {
     STATUS_NOT_CALLED: (
-        "No place searches were performed; using the model's reported places."
+        "No place searches were performed; using the model's suggested places."
     ),
     STATUS_FAILED: (
-        "Place searches failed or returned no payload; using the model's "
-        "reported places."
+        "Place searches failed and returned no payload; using the model's "
+        "suggested places."
     ),
     STATUS_INVALID: (
-        "Place searches returned no usable results; the model's reported "
-        "places were discarded."
+        "Place search results could not be read; the model's suggested places "
+        "were discarded."
     ),
 }
 
@@ -77,14 +77,50 @@ def place_status_note(status: str) -> str | None:
 
 
 def _load_json(content: Any) -> Any:
+    """Parse a tool-message content value into a payload.
+
+    Handles a plain dict, a JSON string, and the LangChain content-block list
+    (``[{"type": "text", "text": "..."}]``) that the installed MCP adapter
+    produces. Returns ``None`` when the value cannot be parsed.
+    """
     if isinstance(content, dict):
         return content
-    if not isinstance(content, str):
-        return None
+    if isinstance(content, str):
+        return _loads(content)
+    if isinstance(content, list):
+        texts = [
+            block.get("text")
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        ]
+        if texts:
+            return _loads("".join(texts))
+    return None
+
+
+def _loads(text: str) -> Any:
     try:
-        return json.loads(content)
+        return json.loads(text)
     except (TypeError, ValueError):
         return None
+
+
+def tool_message_payload(message: Any) -> Any:
+    """Return the parsed payload carried by an MCP tool message.
+
+    Content blocks are preferred; when they cannot be parsed the structured
+    artifact (``MCPToolArtifact.structured_content``) is used instead.
+    """
+    payload = _load_json(getattr(message, "content", None))
+    if payload is None:
+        artifact = getattr(message, "artifact", None)
+        if isinstance(artifact, dict):
+            structured = artifact.get("structured_content")
+            if structured is not None:
+                return structured
+    return payload
 
 
 def _number(value: Any) -> float | None:
@@ -151,6 +187,7 @@ def _place_from_feature(feature: Any) -> tuple[Place | None, Any]:
         latitude=lat,
         longitude=lon,
         source_categories=categories or None,
+        coordinates_verified=True,
     )
     return place, _dedupe_key(properties, name.strip(), lat, lon)
 
@@ -188,7 +225,8 @@ def extract_places(messages: list[Any]) -> PlaceExtraction:
     places: list[Place] = []
     seen: set[Any] = set()
     saw_place_message = False
-    succeeded = 0
+    received = 0
+    parsed_payloads = 0
 
     for message in messages:
         tool_name = getattr(message, "name", None)
@@ -202,14 +240,16 @@ def extract_places(messages: list[Any]) -> PlaceExtraction:
         if isinstance(tool_call_id, str):
             outstanding_calls.discard(tool_call_id)
 
-        data = _load_json(getattr(message, "content", None))
-        features = data.get("features") if isinstance(data, dict) else None
-        if getattr(message, "status", None) == "error" or not isinstance(
-            features, list
-        ):
+        if getattr(message, "status", None) == "error":
             continue
 
-        succeeded += 1
+        received += 1
+        data = tool_message_payload(message)
+        features = data.get("features") if isinstance(data, dict) else None
+        if not isinstance(features, list):
+            continue
+
+        parsed_payloads += 1
         for feature in features:
             place, key = _place_from_feature(feature)
             if place is None or key in seen:
@@ -224,10 +264,12 @@ def extract_places(messages: list[Any]) -> PlaceExtraction:
         status = STATUS_NOT_CALLED
     elif places:
         status = STATUS_VALID
-    elif succeeded:
+    elif parsed_payloads or received:
+        # A payload arrived but was unusable or unreadable: never trust the
+        # model's places in this case.
         status = STATUS_INVALID
     else:
-        # Some place-search calls were made but none produced a usable payload.
+        # Place-search calls were made but produced no payload at all.
         status = STATUS_FAILED
 
     return PlaceExtraction(places=places, status=status)
@@ -245,10 +287,14 @@ def merge_places(deterministic: list[Place], llm_places: list[Place]) -> list[Pl
     category; only the free-text ``description`` and ``rating`` are borrowed
     from an LLM place matched by normalized name. LLM places that do not match
     an extracted place are dropped, so the model can never add or relabel a
-    place. When no deterministic places exist, the LLM list is returned as-is.
+    place. When no deterministic places exist, the LLM list is returned with its
+    coordinates explicitly marked unverified.
     """
     if not deterministic:
-        return list(llm_places)
+        return [
+            place.model_copy(update={"coordinates_verified": False})
+            for place in llm_places
+        ]
 
     enrichment: dict[str, Place] = {}
     for place in llm_places:

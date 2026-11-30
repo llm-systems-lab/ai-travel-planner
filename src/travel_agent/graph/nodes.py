@@ -75,8 +75,10 @@ def _transport_prompt(request: TravelRequest) -> str:
     return (
         "Research transport for this trip.\n\n"
         f"Travel request:\n{request.model_dump_json(indent=2)}\n\n"
-        "Find flight options for the exact origin, destination and dates, and "
-        "hotel options for the destination and stay dates. Use only the "
+        "First geocode the origin and destination cities and find the "
+        "international airports near each (using the discovered IATA codes), "
+        "then find flight options for the exact origin, destination and dates, "
+        "and hotel options for the destination and stay dates. Use only the "
         "available tools and report only what they return."
     )
 
@@ -373,8 +375,8 @@ class PlaceSelection:
                 "to the best available researched places."
             )
         notes.append(
-            f"Place selection: {self.selected} of {self.available} researched "
-            f"places prepared for the itinerary "
+            f"Place selection: {self.selected} of {self.available} places "
+            f"prepared for the itinerary "
             f"({self.excluded_relevance} excluded as low-relevance, "
             f"{self.excluded_duplicates} duplicates removed)."
         )
@@ -908,6 +910,11 @@ def _has_coordinates(activity: ItineraryActivity) -> bool:
     return activity.latitude is not None and activity.longitude is not None
 
 
+def _has_verified_coordinates(activity: ItineraryActivity) -> bool:
+    """Return True for coordinates that came from a Geoapify-confirmed place."""
+    return activity.coordinates_verified and _has_coordinates(activity)
+
+
 _TRANSIT_PREFIXES = ("walk to ", "walking to ", "travel to ", "taxi to ")
 
 
@@ -956,9 +963,20 @@ def _backfill_activity_coordinates(
                     f"No research place matched activity '{activity.name}' on "
                     f"{day.date}; its category and coordinates were left unchanged."
                 )
-                activities.append(activity)
+                # Only a Geoapify-confirmed place can make coordinates verified.
+                activities.append(
+                    activity.model_copy(update={"coordinates_verified": False})
+                )
                 continue
-            update: dict[str, Any] = {"category": match.category}
+            verified = bool(
+                match.coordinates_verified
+                and match.latitude is not None
+                and match.longitude is not None
+            )
+            update: dict[str, Any] = {
+                "category": match.category,
+                "coordinates_verified": verified,
+            }
             if match.latitude is not None and match.longitude is not None:
                 update["latitude"] = match.latitude
                 update["longitude"] = match.longitude
@@ -1063,18 +1081,23 @@ async def _fetch_matrix(
 
 
 def _route_observability_note(
-    processed: int, with_coordinates: int, candidates: int, calculated: int
+    processed: int,
+    with_coordinates: int,
+    verified: int,
+    candidates: int,
+    calculated: int,
 ) -> str:
     """Describe, deterministically, what route calculation actually did."""
     note = (
         f"Route calculation: {processed} itinerary activities processed, "
-        f"{with_coordinates} with coordinates, {candidates} consecutive pair(s) "
-        f"eligible, {calculated} route(s) calculated."
+        f"{with_coordinates} with coordinates ({verified} verified), "
+        f"{candidates} consecutive pair(s) eligible, "
+        f"{calculated} route(s) calculated."
     )
     if candidates == 0:
         note += (
             " No routes were calculated because no two consecutive activities "
-            "on the same day had coordinates."
+            "on the same day had verified coordinates."
         )
     elif calculated == 0:
         note += (
@@ -1121,9 +1144,16 @@ async def _apply_routes(
         for activity in day.activities
         if _has_coordinates(activity)
     )
+    verified_coordinates = sum(
+        1
+        for day in updated
+        for activity in day.activities
+        if _has_verified_coordinates(activity)
+    )
 
     candidates = 0
     calculated = 0
+    skipped_unverified: list[date] = []
 
     planned: list[
         tuple[ItineraryDay, list[tuple[int, int, int]], list[tuple[float, float]]]
@@ -1131,9 +1161,13 @@ async def _apply_routes(
     for day in updated:
         located: list[tuple[int, float, float]] = []
         for index, activity in enumerate(day.activities):
-            if activity.latitude is None or activity.longitude is None:
+            latitude = activity.latitude
+            longitude = activity.longitude
+            if not activity.coordinates_verified:
                 continue
-            located.append((index, activity.latitude, activity.longitude))
+            if latitude is None or longitude is None:
+                continue
+            located.append((index, latitude, longitude))
 
         pairs = [
             (slot - 1, slot, located[slot][0])
@@ -1141,10 +1175,15 @@ async def _apply_routes(
             if located[slot][0] == located[slot - 1][0] + 1
         ]
         candidates += len(pairs)
-        if not pairs:
-            continue
-        coordinates = [(latitude, longitude) for _, latitude, longitude in located]
-        planned.append((day, pairs, coordinates))
+        if pairs:
+            coordinates = [(latitude, longitude) for _, latitude, longitude in located]
+            planned.append((day, pairs, coordinates))
+        elif not located and any(
+            _has_coordinates(activity) for activity in day.activities
+        ):
+            # Coordinates exist for this day but none are Geoapify-verified, so
+            # its routes are intentionally not calculated.
+            skipped_unverified.append(day.date)
 
     if planned:
         try:
@@ -1179,8 +1218,22 @@ async def _apply_routes(
         except Exception as exc:
             notes.append(f"Route calculation session failed: {exc}")
 
+    if skipped_unverified:
+        dates = ", ".join(str(day) for day in skipped_unverified)
+        notes.append(
+            "Route calculation skipped on "
+            f"{len(skipped_unverified)} day(s) with model-suggested (unverified) "
+            f"coordinates: {dates}."
+        )
+
     notes.append(
-        _route_observability_note(processed, with_coordinates, candidates, calculated)
+        _route_observability_note(
+            processed,
+            with_coordinates,
+            verified_coordinates,
+            candidates,
+            calculated,
+        )
     )
     return updated, notes
 
@@ -1488,12 +1541,78 @@ def _assess_plan_quality(plan: TravelPlan) -> PlanQuality:
     return PlanQuality(warnings=warnings, status="warnings" if warnings else "ok")
 
 
+def _is_missing_flight_note(note: str) -> bool:
+    """Return True for notes stating that no flights were found/available."""
+    text = note.lower()
+    return "flight" in text and "no flight" in text
+
+
+def _collapse_missing_flight_notes(notes: list[str]) -> list[str]:
+    """Keep only the first missing-flight note, preserving order and wording.
+
+    Distinct routes/dates detail in the first note is preserved; later notes
+    that repeat the same missing-flight condition are dropped. Order of all
+    other notes is unchanged.
+    """
+    collapsed: list[str] = []
+    seen_missing_flight = False
+    for note in notes:
+        if _is_missing_flight_note(note):
+            if seen_missing_flight:
+                continue
+            seen_missing_flight = True
+        collapsed.append(note)
+    return collapsed
+
+
+def _plan_has_calculated_routes(plan: TravelPlan) -> bool:
+    return any(
+        activity.travel_distance_km is not None
+        or activity.travel_duration_minutes is not None
+        for day in plan.itinerary
+        for activity in day.activities
+    )
+
+
+def _claims_no_travel_calculated(note: str) -> bool:
+    """Return True for notes claiming no travel distances/durations were computed."""
+    text = note.lower()
+    negative = "no " in text or "not " in text or "could not" in text
+    subject = (
+        "duration" in text
+        or "distance" in text
+        or "travel time" in text
+        or "walking time" in text
+    )
+    action = (
+        "calculated" in text
+        or "computed" in text
+        or "available" in text
+        or "determined" in text
+        or "provided" in text
+    )
+    return negative and subject and action
+
+
+def _drop_contradictory_route_claims(notes: list[str], plan: TravelPlan) -> list[str]:
+    """Drop model claims that no travel was calculated when routes actually exist.
+
+    The check is conditional on the final plan data: a plan with calculated
+    routes must never claim that no distances or durations were calculated. When
+    no routes were calculated the claim is accurate and is kept.
+    """
+    if not _plan_has_calculated_routes(plan):
+        return list(notes)
+    return [note for note in notes if not _claims_no_travel_calculated(note)]
+
+
 def build_travel_plan(state: TravelState) -> TravelPlan:
     """Assemble a TravelPlan from the current state without inventing data.
 
     A deterministic quality assessment runs once against the assembled plan and
-    its warnings are appended to the notes. Nothing in the plan is modified,
-    reordered or removed.
+    its warnings are appended to the notes. Redundant or contradictory notes are
+    reconciled deterministically against the final plan. Nothing in the plan is
+    modified, reordered or removed.
     """
     request = state["request"]
     cost = _estimate_total_cost(state)
@@ -1515,7 +1634,10 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
         notes=notes,
     )
     quality = _assess_plan_quality(plan)
-    notes = _dedupe_notes([*notes, *quality.warnings])
+    notes = [*notes, *quality.warnings]
+    notes = _collapse_missing_flight_notes(notes)
+    notes = _drop_contradictory_route_claims(notes, plan)
+    notes = _dedupe_notes(notes)
     return plan.model_copy(update={"notes": notes})
 
 
@@ -1584,9 +1706,10 @@ def _transition_gap_reason(
 ) -> str:
     """Explain why a leg has no route, using data already present.
 
-    A leg is unrouted when either endpoint has no coordinates (route calculation
-    is skipped) or, with both endpoints located, when the arriving activity
-    carries no calculated route. When neither condition can be established the
+    A leg is unrouted when either endpoint has no coordinates, when its
+    coordinates are not Geoapify-verified (route calculation is intentionally
+    skipped), or, with both endpoints verified and located, when the arriving
+    activity carries no calculated route. When no cause can be established the
     neutral ``route data unavailable`` is used.
     """
     located = (
@@ -1597,6 +1720,8 @@ def _transition_gap_reason(
     )
     if not located:
         return "missing coordinates"
+    if not (previous.coordinates_verified and arriving.coordinates_verified):
+        return "unverified coordinates"
     return "route data unavailable"
 
 

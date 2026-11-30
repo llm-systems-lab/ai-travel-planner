@@ -315,12 +315,6 @@ def test_extract_places_status_failed() -> None:
     messages = [_ai_call("search_attractions", {}, "c1"), error_message]
     assert extract_places(messages).status == STATUS_FAILED
 
-    not_json = [
-        _ai_call("search_attractions", {}, "c1"),
-        _tool("search_attractions", {}, "c1"),
-    ]
-    assert extract_places(not_json).status == STATUS_FAILED
-
     no_message = [_ai_call("search_attractions", {}, "c1")]
     assert extract_places(no_message).status == STATUS_FAILED
 
@@ -342,6 +336,55 @@ def test_extract_places_status_invalid() -> None:
 
     assert extraction.status == STATUS_INVALID
     assert extraction.places == []
+
+    # A payload arrived but did not parse into features: received-but-unreadable
+    # is "invalid", never "failed" (so it must not trigger the LLM fallback).
+    unreadable = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool("search_attractions", {}, "c1"),
+    ]
+    assert extract_places(unreadable).status == STATUS_INVALID
+
+    bad_text = [
+        _ai_call("search_attractions", {}, "c1"),
+        ToolMessage(
+            content=[{"type": "text", "text": "not json"}],
+            tool_call_id="c1",
+            name="search_attractions",
+        ),
+    ]
+    assert extract_places(bad_text).status == STATUS_INVALID
+
+
+def test_extract_places_reads_content_block_lists() -> None:
+    # The installed LangChain MCP adapter delivers ToolMessage.content as a list
+    # of content blocks, not a bare JSON string.
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        ToolMessage(
+            content=[
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        _collection(
+                            _feature(
+                                "Tower of London",
+                                categories=["tourism.attraction"],
+                                place_id="p1",
+                            )
+                        )
+                    ),
+                }
+            ],
+            tool_call_id="c1",
+            name="search_attractions",
+        ),
+    ]
+
+    extraction = extract_places(messages)
+
+    assert extraction.status == STATUS_VALID
+    assert [place.name for place in extraction.places] == ["Tower of London"]
 
 
 def test_extract_places_status_valid() -> None:
@@ -373,6 +416,51 @@ def test_place_status_note_covers_degraded_states() -> None:
     assert place_status_note(STATUS_NOT_CALLED)
 
 
+def test_extracted_place_coordinates_are_verified() -> None:
+    messages = [
+        _ai_call("search_attractions", {}, "c1"),
+        _tool(
+            "search_attractions",
+            _collection(_feature("Tower of London", categories=["tourism.attraction"])),
+            "c1",
+        ),
+    ]
+
+    places = extract_places(messages).places
+
+    assert places[0].coordinates_verified is True
+
+
+def test_merge_places_marks_llm_fallback_unverified() -> None:
+    llm = [_place("Ghost", "tourism.attraction", lat=1.0, lon=2.0, verified=True)]
+
+    merged = merge_places([], llm)
+
+    assert merged[0].coordinates_verified is False
+
+
+def test_merge_places_preserves_verified_coordinates_and_enriches() -> None:
+    deterministic = [
+        _place("Tower", "tourism.attraction", lat=51.5, lon=-0.1, verified=True)
+    ]
+    llm = [
+        _place(
+            "Tower",
+            "tourism.attraction",
+            lat=9.9,
+            lon=9.9,
+            description="A historic tower",
+            verified=True,
+        )
+    ]
+
+    merged = merge_places(deterministic, llm)
+
+    assert merged[0].coordinates_verified is True
+    assert (merged[0].latitude, merged[0].longitude) == (51.5, -0.1)
+    assert merged[0].description == "A historic tower"
+
+
 def _place(
     name: str,
     category: str,
@@ -381,6 +469,7 @@ def _place(
     lon: float = 2.0,
     description: str | None = None,
     rating: float | None = None,
+    verified: bool = False,
 ) -> Place:
     return Place(
         name=name,
@@ -389,6 +478,7 @@ def _place(
         longitude=lon,
         description=description,
         rating=rating,
+        coordinates_verified=verified,
     )
 
 

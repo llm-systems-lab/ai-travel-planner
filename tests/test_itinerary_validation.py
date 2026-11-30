@@ -29,6 +29,9 @@ def activity(
     category: str = "tourism.attraction",
     travel: int | None = None,
     meal: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    verified: bool = False,
 ) -> ItineraryActivity:
     return ItineraryActivity(
         name=name,
@@ -37,6 +40,9 @@ def activity(
         end_time=end_time,
         travel_duration_minutes=travel,
         meal_period=meal,
+        latitude=latitude,
+        longitude=longitude,
+        coordinates_verified=verified,
     )
 
 
@@ -917,3 +923,132 @@ def test_finalize_excludes_unresolved_out_of_window_restaurant() -> None:
     day = next(day for day in finalized if day.date == date(2026, 12, 16))
     assert [item.name for item in day.activities] == ["Museum"]
     assert any("Late Lunch" in note and "outside" in note for note in notes)
+
+
+def test_validate_unknown_transfer_is_not_treated_as_zero() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "A",
+                    time="09:00",
+                    end_time="10:00",
+                    latitude=51.5,
+                    longitude=-0.1,
+                    verified=False,
+                ),
+                activity(
+                    "B",
+                    time="10:00",
+                    end_time="11:00",
+                    latitude=51.51,
+                    longitude=-0.11,
+                    verified=False,
+                ),
+            ],
+        )
+    ]
+
+    validated, notes, issues = validate_itinerary(days, make_request())
+
+    # Not rejected, and a clear diagnostic is emitted (not a silent zero).
+    assert issues == []
+    assert any("could not be verified" in note for note in notes)
+    day = next(day for day in validated if day.date == date(2026, 12, 16))
+    assert [item.name for item in day.activities] == ["A", "B"]
+
+
+def test_unknown_transfer_warning_distinguishes_reason() -> None:
+    unverified = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "A", time="09:00", end_time="10:00", latitude=1.0, longitude=2.0
+                ),
+                activity(
+                    "B",
+                    time="10:00",
+                    end_time="11:00",
+                    latitude=1.1,
+                    longitude=2.1,
+                ),
+            ],
+        )
+    ]
+    verified = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "A",
+                    time="09:00",
+                    end_time="10:00",
+                    latitude=1.0,
+                    longitude=2.0,
+                    verified=True,
+                ),
+                activity(
+                    "B",
+                    time="10:00",
+                    end_time="11:00",
+                    latitude=1.1,
+                    longitude=2.1,
+                    verified=True,
+                ),
+            ],
+        )
+    ]
+
+    _, unverified_notes, _ = validate_itinerary(unverified, make_request())
+    _, verified_notes, _ = validate_itinerary(verified, make_request())
+
+    assert any("unverified coordinates" in note for note in unverified_notes)
+    assert any("route data unavailable" in note for note in verified_notes)
+
+
+def test_validate_no_transfer_warning_without_coordinates() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity("A", time="09:00", end_time="10:00"),
+                activity("B", time="10:00", end_time="11:00"),
+            ],
+        )
+    ]
+
+    _, notes, _ = validate_itinerary(days, make_request())
+
+    assert not any("could not be verified" in note for note in notes)
+
+
+def test_finalize_keeps_activities_with_unknown_transfer() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[
+                activity(
+                    "A", time="09:00", end_time="10:00", latitude=1.0, longitude=2.0
+                ),
+                activity(
+                    "B",
+                    time="10:00",
+                    end_time="11:00",
+                    latitude=1.1,
+                    longitude=2.1,
+                ),
+            ],
+        )
+    ]
+
+    finalized, _ = finalize_itinerary(days, make_request())
+
+    day = next(day for day in finalized if day.date == date(2026, 12, 16))
+    assert [item.name for item in day.activities] == ["A", "B"]

@@ -5,6 +5,7 @@ See the official documentation:
 - https://serpapi.com/google-hotels-api
 """
 
+import logging
 from typing import Any
 
 import httpx
@@ -14,6 +15,8 @@ from travel_agent.http_logging import request_with_logging, sanitize_text
 
 SERPAPI_BASE_URL = "https://serpapi.com/search"
 DEFAULT_TIMEOUT_SECONDS = 30.0
+
+logger = logging.getLogger(__name__)
 
 
 class SerpApiError(RuntimeError):
@@ -131,6 +134,17 @@ class SerpApiClient:
         query.update(params)
         # Google Flights: "1" is round trip (has a return date), "2" is one way.
         query["type"] = "1" if return_date is not None else "2"
+        # Temporary diagnostic logging: sanitized Google Flights parameters only
+        # (never the API key).
+        logger.info(
+            "Google Flights request: departure_id=%s arrival_id=%s "
+            "outbound_date=%s return_date=%s type=%s",
+            query["departure_id"],
+            query["arrival_id"],
+            query["outbound_date"],
+            query.get("return_date"),
+            query["type"],
+        )
         return await self._search("google_flights", query)
 
     async def search_hotels(

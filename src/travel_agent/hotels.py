@@ -4,7 +4,6 @@ Pure-Python logic over the fields actually available from SerpApi Google
 Hotels; no LLM and no extra API calls.
 """
 
-import json
 import math
 import re
 from datetime import date
@@ -13,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from travel_agent.places import tool_message_payload
 from travel_agent.schemas import HotelOption, Place, TravelRequest
 
 MAX_HOTELS = 5
@@ -299,13 +299,7 @@ def hotels_from_tool_messages(messages: list[Any]) -> list[HotelOption]:
     coordinates, hotel class or URLs. Returns ``[]`` when no such list exists.
     """
     for message in reversed(messages):
-        content = getattr(message, "content", None)
-        if not isinstance(content, str):
-            continue
-        try:
-            data = json.loads(content)
-        except (TypeError, ValueError):
-            continue
+        data = tool_message_payload(message)
         if not isinstance(data, dict):
             continue
         records = data.get("hotels")
