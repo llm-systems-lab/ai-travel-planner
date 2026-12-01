@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from travel_agent.graph import graph as compiled_graph
 from travel_agent.schemas import TravelPlan, TravelRequest
 from travel_agent.state import create_initial_state
+from travel_agent.tracing import run_config
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +38,9 @@ async def create_trip(
     sends a notification on its own. Provider and planning failures are reported
     as a generic ``502`` without exposing internal details.
     """
+    config = run_config()
     try:
-        result = await workflow.ainvoke(create_initial_state(request))
+        result = await workflow.ainvoke(create_initial_state(request), config)
     except Exception:
         logger.exception("Travel planning workflow raised an unexpected error.")
         raise HTTPException(

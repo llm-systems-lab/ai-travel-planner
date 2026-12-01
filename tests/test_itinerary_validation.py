@@ -1052,3 +1052,82 @@ def test_finalize_keeps_activities_with_unknown_transfer() -> None:
 
     day = next(day for day in finalized if day.date == date(2026, 12, 16))
     assert [item.name for item in day.activities] == ["A", "B"]
+
+
+def make_round_trip_flight(*, return_hour: int = 18) -> FlightOption:
+    return make_flight().model_copy(
+        update={
+            "departure_at": datetime(2026, 12, 15, 8, 0),
+            "arrival_at": datetime(2026, 12, 15, 11, 0),
+            "return_departure_at": datetime(2026, 12, 17, return_hour, 0),
+            "return_arrival_at": datetime(2026, 12, 17, 21, 0),
+        }
+    )
+
+
+def test_round_trip_return_departure_enforces_buffer() -> None:
+    flights = [make_round_trip_flight(return_hour=18)]
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Late", time="14:00", end_time="15:30")],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request(), flights)
+
+    assert any("departure buffer" in issue for issue in issues)
+
+
+def test_round_trip_return_departure_allows_activity_before_buffer() -> None:
+    flights = [make_round_trip_flight(return_hour=18)]
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Early", time="13:00", end_time="15:00")],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request(), flights)
+
+    assert issues == []
+
+
+def test_round_trip_outbound_departure_is_not_used_as_return() -> None:
+    # Outbound departure is 08:00 on 12-15; the return departure is 18:00 on
+    # 12-17. An activity ending at 15:00 is valid only if the return departure
+    # (not the outbound one) is used.
+    flights = [make_round_trip_flight(return_hour=18)]
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Sightseeing", time="14:00", end_time="15:00")],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request(), flights)
+
+    assert issues == []
+
+
+def test_round_trip_without_return_departure_is_conservative() -> None:
+    option = make_flight().model_copy(
+        update={
+            "departure_at": datetime(2026, 12, 15, 8, 0),
+            "arrival_at": datetime(2026, 12, 15, 11, 0),
+        }
+    )
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("Any", time="12:00", end_time="13:00")],
+        )
+    ]
+
+    _, _, issues = validate_itinerary(days, make_request(), [option])
+
+    assert any("kept free" in issue for issue in issues)

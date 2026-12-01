@@ -2,6 +2,7 @@ import asyncio
 import traceback
 
 from travel_agent.agents.destination import create_destination_agent
+from travel_agent.tracing import run_config
 
 
 async def main() -> None:
@@ -42,7 +43,7 @@ async def main() -> None:
 
     try:
         result = await agent.ainvoke(
-            {"messages": [{"role": "user", "content": prompt}]}
+            {"messages": [{"role": "user", "content": prompt}]}, run_config("smoke")
         )
     except Exception as exc:
         print("\n--- Agent invocation failed ---")

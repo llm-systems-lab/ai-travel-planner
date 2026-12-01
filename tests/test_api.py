@@ -39,9 +39,13 @@ class FakeGraph:
         self._result = result
         self._error = error
         self.calls = 0
+        self.configs: list[Any] = []
 
-    async def ainvoke(self, state: dict[str, Any]) -> dict[str, Any]:
+    async def ainvoke(
+        self, state: dict[str, Any], config: Any = None
+    ) -> dict[str, Any]:
         self.calls += 1
+        self.configs.append(config)
         if self._error is not None:
             raise self._error
         assert self._result is not None
@@ -75,6 +79,16 @@ def test_create_trip_success(client: TestClient) -> None:
     assert body["flight_options"] == []
     assert body["itinerary"] == []
     assert fake.calls == 1
+
+
+def test_create_trip_passes_run_type_metadata(client: TestClient) -> None:
+    request = TravelRequest.model_validate(request_payload())
+    fake = FakeGraph(result={"final_plan": TravelPlan(request=request, currency="EUR")})
+    app.dependency_overrides[get_graph] = lambda: fake
+
+    client.post("/api/v1/trips", json=request_payload())
+
+    assert fake.configs[-1]["metadata"]["run_type"] == "pytest"
 
 
 def test_create_trip_serializes_full_plan(client: TestClient) -> None:

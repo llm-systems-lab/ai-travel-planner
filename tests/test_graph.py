@@ -25,6 +25,7 @@ from travel_agent.schemas import (
     WeatherForecast,
 )
 from travel_agent.state import TravelState, create_initial_state
+from travel_agent.tracing import run_config
 
 
 def make_request() -> TravelRequest:
@@ -244,7 +245,7 @@ def install_agents(
 
 
 async def invoke() -> dict[str, Any]:
-    return await graph.ainvoke(create_initial_state(make_request()))
+    return await graph.ainvoke(create_initial_state(make_request()), run_config())
 
 
 def test_graph_compiles() -> None:
@@ -395,7 +396,7 @@ async def test_notification_skipped_without_chat_id(
     monkeypatch.setattr(nodes, "send_plan_notification", capture)
     request = make_request().model_copy(update={"telegram_chat_id": None})
 
-    result = await graph.ainvoke(create_initial_state(request))
+    result = await graph.ainvoke(create_initial_state(request), run_config())
 
     assert sent_chat_ids == []
     assert result["final_plan"] is not None
@@ -2069,7 +2070,7 @@ def test_itinerary_prompt_includes_meal_scheduling() -> None:
 def test_itinerary_prompt_mentions_unknown_flight_handling() -> None:
     prompt = nodes._itinerary_prompt(create_initial_state(make_request()))
 
-    assert "flight times are unknown" in prompt.lower()
+    assert "genuinely unknown" in prompt.lower()
     assert "keep the departure day free" in prompt.lower()
 
 
@@ -3660,3 +3661,37 @@ def test_finalize_plan_unusable_state_fails() -> None:
     assert result["status"] == "failed"
     assert result["final_plan"] is None
     assert result["errors"] == ["The workflow could not produce a usable travel plan."]
+
+
+def test_itinerary_prompt_includes_return_flight_details() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = [
+        _flight_option(
+            return_airline="LOT",
+            return_flight_number="LO124",
+            return_departure_airport="LHR",
+            return_arrival_airport="WAW",
+            return_departure_at=datetime(2026, 12, 17, 18, 0),
+            return_arrival_at=datetime(2026, 12, 17, 21, 0),
+        )
+    ]
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert '"return_departure_at": "2026-12-17T18:00:00"' in prompt
+    assert '"return_airline": "LOT"' in prompt
+    assert '"return_departure_airport": "LHR"' in prompt
+    assert '"return_arrival_airport": "WAW"' in prompt
+    assert "return departure time is known" in prompt
+    assert "do not leave the whole return day empty" in prompt
+
+
+def test_itinerary_prompt_handles_missing_return_fields() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = [_flight_option()]
+
+    prompt = nodes._itinerary_prompt(state)
+
+    assert "departure_at" in prompt
+    assert "return_departure_at" not in prompt
+    assert "return_airline" not in prompt

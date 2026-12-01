@@ -645,10 +645,35 @@ def _select_places(
     return _select_places_detailed(places, interests, limit).places
 
 
+def _flight_summary(option: FlightOption) -> dict[str, Any]:
+    """Return flight fields for the itinerary prompt, omitting missing values."""
+    summary: dict[str, Any] = {
+        "airline": option.airline,
+        "flight_number": option.flight_number,
+        "departure_airport": option.departure_airport,
+        "arrival_airport": option.arrival_airport,
+        "departure_at": option.departure_at.isoformat(),
+        "arrival_at": option.arrival_at.isoformat(),
+    }
+    if option.return_airline is not None:
+        summary["return_airline"] = option.return_airline
+    if option.return_flight_number is not None:
+        summary["return_flight_number"] = option.return_flight_number
+    if option.return_departure_airport is not None:
+        summary["return_departure_airport"] = option.return_departure_airport
+    if option.return_arrival_airport is not None:
+        summary["return_arrival_airport"] = option.return_arrival_airport
+    if option.return_departure_at is not None:
+        summary["return_departure_at"] = option.return_departure_at.isoformat()
+    if option.return_arrival_at is not None:
+        summary["return_arrival_at"] = option.return_arrival_at.isoformat()
+    return summary
+
+
 def _itinerary_prompt(
     state: TravelState, selection: PlaceSelection | None = None
 ) -> str:
-    """Build a compact itinerary prompt without flight options or raw models."""
+    """Build a compact itinerary prompt from research summaries."""
     request = state["request"]
     if selection is None:
         selection = _select_places_detailed(state.get("places", []), request.interests)
@@ -664,16 +689,7 @@ def _itinerary_prompt(
 
     flights = state.get("flight_options", [])
     if flights:
-        payload["flights"] = [
-            {
-                "airline": option.airline,
-                "departure_airport": option.departure_airport,
-                "arrival_airport": option.arrival_airport,
-                "departure_at": option.departure_at.isoformat(),
-                "arrival_at": option.arrival_at.isoformat(),
-            }
-            for option in flights[:4]
-        ]
+        payload["flights"] = [_flight_summary(option) for option in flights[:4]]
 
     weather = state.get("weather")
     if weather is not None:
@@ -695,10 +711,14 @@ def _itinerary_prompt(
         "stops, each with a `meal_period` of breakfast, lunch or dinner, and at "
         "most one restaurant per meal period per day. Place each restaurant "
         "within its meal window (breakfast 07:00-10:00, lunch 12:00-15:00, "
-        "dinner 18:00-21:00), allowing the walking time to reach it first. If "
-        "flight times are unknown, plan the arrival day with at most one light "
-        "activity later in the day and keep the departure day free. Do not "
-        "invent any values."
+        "dinner 18:00-21:00), allowing the walking time to reach it first. "
+        "Respect flight times: if an outbound arrival time is known, do not "
+        "schedule activities before it; if a return departure time is known, "
+        "schedule the final day's activities so they finish before the departure "
+        "buffer (about 3 hours) and do not leave the whole return day empty. "
+        "Only when a flight time is genuinely unknown, plan that day "
+        "conservatively (at most one later activity on the arrival day, and keep "
+        "the departure day free). Do not invent flight times or any other values."
     )
 
 

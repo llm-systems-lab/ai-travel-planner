@@ -4,6 +4,7 @@ from datetime import date
 
 from travel_agent.agents.transport import create_transport_agent
 from travel_agent.schemas import TravelRequest
+from travel_agent.tracing import run_config
 
 
 async def main() -> None:
@@ -38,7 +39,9 @@ async def main() -> None:
     print("Running Transport Agent...")
     print("Request: Warsaw → London, December 15-18, 2026")
 
-    result = await agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+    result = await agent.ainvoke(
+        {"messages": [{"role": "user", "content": prompt}]}, run_config("smoke")
+    )
 
     print("\n--- Agent response ---")
 

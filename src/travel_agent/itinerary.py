@@ -151,7 +151,13 @@ def _trip_dates(request: TravelRequest) -> list[date]:
 def _flight_constraints(
     flights: list[FlightOption], request: TravelRequest
 ) -> tuple[time | None, time | None]:
-    """Return ``(arrival_time, departure_time)`` from known flight timestamps."""
+    """Return ``(arrival_time, departure_time)`` from known flight timestamps.
+
+    The arrival time comes from the outbound leg arriving on the trip's
+    departure date. The departure time prefers a round trip's actual return
+    departure (``return_departure_at``) on the return date, falling back to the
+    option's own ``departure_at`` for one-way flights and other supported cases.
+    """
     arrival: time | None = None
     departure: time | None = None
     for option in flights:
@@ -159,8 +165,16 @@ def _flight_constraints(
             moment = option.arrival_at.time()
             if arrival is None or moment < arrival:
                 arrival = moment
+
+        departure_candidates: list[time] = []
         if option.departure_at.date() == request.return_date:
-            moment = option.departure_at.time()
+            departure_candidates.append(option.departure_at.time())
+        if (
+            option.return_departure_at is not None
+            and option.return_departure_at.date() == request.return_date
+        ):
+            departure_candidates.append(option.return_departure_at.time())
+        for moment in departure_candidates:
             if departure is None or moment > departure:
                 departure = moment
     return arrival, departure
