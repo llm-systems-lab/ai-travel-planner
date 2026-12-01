@@ -6,14 +6,17 @@ An AI-powered travel-planning backend that turns a structured travel request int
 researched, day-by-day travel plan and (optionally) delivers it through Telegram.
 
 Given a request — origin, destination, dates, travellers, interests and pace — the
-agent researches flights and hotels, discovers destination places and weather, builds a
-multi-day itinerary with walking routes, validates it deterministically, and returns a
-`TravelPlan` through a REST API. For requests that include a `telegram_chat_id`, it also
-sends the plan to that Telegram chat.
+workflow researches flights and hotels, discovers destination places and weather, selects
+the best flight + hotel combination within the budget, builds a multi-day itinerary with
+walking routes, validates everything deterministically, and returns a `TravelPlan` through
+a REST API. For requests that include a `telegram_chat_id`, it also sends the plan to that
+Telegram chat.
 
 It is built as a multi-agent [LangGraph](https://langchain-ai.github.io/langgraph/)
-workflow on top of [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) tool
-servers, with Google Gemini as the LLM.
+workflow of four Google Gemini agents on top of
+[Model Context Protocol](https://modelcontextprotocol.io/) (MCP) tool servers. The LLM
+agents do the research, planning and option selection; the application deterministically
+parses provider responses, validates results, and enforces the trip budget.
 
 > This is a backend/service project. It researches and presents options; it does **not**
 > perform bookings, payments, or purchases. The user follows the provider links to book.
@@ -41,25 +44,35 @@ servers, with Google Gemini as the LLM.
 
 ![AI Travel Planner architecture](docs/architecture.svg)
 
-The image above (`docs/architecture.svg`) shows the entrypoints, the LangGraph
-orchestrator, the three LLM agents, the five MCP tool servers, and the external
-providers.
+The diagram (`docs/architecture.svg`) shows the entrypoints, the LangGraph orchestrator,
+the four Gemini agents (Transport, Destination, Itinerary, Selection), the five MCP tool
+servers, and the external providers. See [Architecture detail](#architecture-detail) for
+components and responsibilities.
 
 ## Features
 
 Implemented in this repository:
 
 - **Multi-agent orchestration with LangGraph.** A `TravelState` graph runs the Transport
-  and Destination agents in parallel, then hotel ranking, the Itinerary Agent,
-  finalization, and (conditionally) notification.
-- **Three LLM agents** (Transport, Destination, Itinerary) powered by Google Gemini via
-  LangChain, each producing validated Pydantic structured output.
+  and Destination agents in parallel, then a combined flight + hotel selection step, the
+  Itinerary Agent, finalization, and (conditionally) notification.
+- **Four LLM agents** (Transport, Destination, Itinerary, Selection) powered by Google
+  Gemini via LangChain, each producing validated Pydantic structured output.
 - **Five MCP tool servers** over stdio: Travel Search, Travel Discovery, Travel
   Conditions, Travel Geography, and Travel Notification.
+- **Model-assisted selection with a deterministic fallback.** Python builds and filters the
+  flight + hotel candidate combinations (at most 15), then a tool-less Selection Agent picks
+  one. Python validates the returned id and always falls back to a deterministic quality
+  choice when the model is unavailable, errors, or returns an invalid or over-budget choice.
+- **Budget as a hard ceiling.** When a `total_budget` is set, only combinations whose
+  comparable total is within it are eligible; if nothing fits, the cheapest available
+  combination is selected and the plan reports that the budget could not be met. Leaving
+  budget unspent is never penalised.
 - **Deterministic parsing and guardrails around the LLM**, using the actual provider
   responses:
-  - `hotels.py` re-parses hotel properties deterministically and ranks them.
-  - `flights.py` re-parses the SerpApi flight response into `FlightOption` records.
+  - `flights.py` re-parses the SerpApi flight response into `FlightOption` records and
+    scores them for quality.
+  - `hotels.py` re-parses hotel properties and scores them for quality.
   - `places.py` re-extracts Geoapify places and merges/deduplicates them.
   - `weather.py` re-parses the Open-Meteo forecast.
   - `itinerary.py` validates the itinerary (times, overlaps, coordinates) with a bounded
@@ -69,9 +82,11 @@ Implemented in this repository:
   complete round trips.
 - **Currency-aware pricing.** The requested currency is forwarded to the hotel search and
   recorded only when the provider confirms it; ambiguous price symbols are never assumed.
-  The estimated total is computed only when all prices are in one currency.
+  `estimated_total_cost` is the selected flight plus the selected hotel, and is `null` when
+  either price is missing or not in the requested currency.
 - **Airport discovery with a predictable limit.** Nearby international airports are
-  discovered by Geoapify and capped at the 10 most relevant IATA codes per location.
+  discovered by Geoapify (fixed 50 km radius) and capped at the 10 most relevant IATA codes
+  per location.
 - **Coordinate provenance** so GPS points that came from the model (rather than Geoapify)
   are not presented as verified walking routes.
 - **Telegram delivery** with message-length splitting.
@@ -111,7 +126,8 @@ START -> initialize -> (transport_agent || destination_agent) -> rank_hotels
 
 - `initialize` seeds the workflow from the `TravelRequest`.
 - `transport_agent` and `destination_agent` run in parallel on the same `TravelState`.
-- `rank_hotels` deterministically ranks the parsed hotel options.
+- `rank_hotels` selects the flight + hotel combination (see
+  [Transport selection](#transport-selection)).
 - `itinerary_agent` waits for both research branches, then the application backfills
   coordinates, computes walking routes with OpenRouteService, validates the itinerary and
   runs a bounded correction loop.
@@ -123,6 +139,21 @@ START -> initialize -> (transport_agent || destination_agent) -> rank_hotels
 Graph definition: `src/travel_agent/graph/builder.py`. Nodes and the deterministic
 helpers live in `src/travel_agent/graph/nodes.py`.
 
+### Transport selection
+
+After both research agents finish, `src/travel_agent/selection.py` builds candidate
+flight + hotel combinations. With a budget, only combinations whose comparable total (both
+prices in the requested currency) is within `total_budget` are eligible.
+
+When two or more eligible candidates exist, the tool-less Selection Agent
+(`agents/selection.py`) receives the compact, normalized candidate list and returns a
+`combination_id` and a short explanation. Python validates the returned id against its own
+candidate table and reorders the chosen pair to the front of the plan; the model never
+provides prices or options. On any failure — fewer than two candidates, the model being
+unavailable, an invalid id, or an over-budget choice — the deterministic quality selection
+is used instead, so the budget ceiling is always enforced. Rate limits are not retried for
+the Selection Agent (it falls back immediately).
+
 ### Agents (Google Gemini)
 
 | Agent | Module | Responsibility | Tools |
@@ -130,6 +161,7 @@ helpers live in `src/travel_agent/graph/nodes.py`.
 | Transport Agent | `agents/transport.py` | Flights and hotels | `travel-discovery_geocode`, `travel-discovery_search_airports`, `travel-search_search_flights`, `travel-search_search_hotels` |
 | Destination Agent | `agents/destination.py` | Attractions, restaurants, other places, weather | `geocode`, `search_attractions`, `search_restaurants`, `search_places`, `get_weather_forecast` |
 | Itinerary Agent | `agents/itinerary.py` | Day-by-day plan (no external tools) | — |
+| Selection Agent | `agents/selection.py` | Picks the best flight + hotel combination from Python-built candidates (no external tools) | — |
 
 Each agent returns validated structured output. The raw provider payloads are then
 re-parsed deterministically by the application modules listed under
@@ -152,7 +184,7 @@ servers run as separate subprocesses using stdio transport.
 
 ### External integrations
 
-- **Google Gemini** — the LLM for all three agents (model from `GEMINI_MODEL`).
+- **Google Gemini** — the LLM for all four agents (model from `GEMINI_MODEL`).
 - **SerpApi** — Google Flights and Google Hotels.
 - **Geoapify** — geocoding and place search (attractions, restaurants, museums,
   airports). Category identifiers are validated against an explicit allowlist before any
@@ -169,7 +201,7 @@ Provider clients live under `src/travel_agent/integrations/`.
 
 ```text
 src/travel_agent/
-    agents/            transport.py, destination.py, itinerary.py
+    agents/            transport.py, destination.py, itinerary.py, selection.py
     api/               routes.py (POST /api/v1/trips)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
     integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
@@ -180,15 +212,15 @@ src/travel_agent/
     main.py            FastAPI app (GET /health)
     schemas.py         Pydantic domain models
     state.py           TravelState (LangGraph state)
-    flights.py         deterministic flight response parsing
-    hotels.py          deterministic hotel parsing and ranking
+    flights.py         deterministic flight parsing and quality scoring
+    hotels.py          deterministic hotel parsing, scoring and ranking
     places.py          deterministic Geoapify place extraction and merging
+    selection.py       combined flight + hotel candidate building and validation
     weather.py         deterministic Open-Meteo forecast parsing
     itinerary.py       itinerary validation and finalization
     http_logging.py    safe application-level HTTP logging
 tests/                 unit tests (no real external API calls)
 scripts/               per-component and end-to-end smoke tests (real API calls)
-docs/architecture.svg  architecture diagram
 ```
 
 ## Environment variables and API keys
@@ -408,21 +440,21 @@ partial depending on what the providers actually returned. An abridged example:
 
 Key points:
 
-- **`flight_options`** — each entry is one option; for round trips the return leg lives on
-  the same `FlightOption` via the `return_*` fields. An option is only shown when it is a
-  complete round trip (or a valid one-way when that applies).
-- **`hotel_options`** — prices carry the currency the provider actually used. If a price
-  currency cannot be established reliably, `currency` is `null` rather than guessed.
+- **`flight_options`** / **`hotel_options`** — ordered with the selected combination first.
+  For round trips the return leg lives on the same `FlightOption` via the `return_*` fields;
+  an option is only shown when it is a complete round trip (or a valid one-way when that
+  applies). Hotel prices carry the currency the provider actually used, and `currency` is
+  `null` rather than guessed when it cannot be established reliably.
+- **`estimated_total_cost`** — the selected flight price plus the selected hotel total. It
+  is `null` when either selected option or price is missing, or when the two prices are not
+  both in the requested currency (no conversion is applied); `notes` explains why.
 - **`weather`** — `forecast_available` indicates whether the provider covers the trip
   dates. Far-future trips may have no forecast.
 - **`itinerary`** — day-by-day activities; activity coordinates and walking legs are
   filled in only when they could be verified/routed.
-- **`estimated_total_cost`** — computed only when **all** flight and hotel prices are in
-  the requested currency; a single price in another currency withholds the total, which is
-  then `null` and `notes` explains why.
-  (for example mismatched currencies, with no conversion applied).
 - **`notes`** — human-readable caveats such as missing return flights, unverified
-  coordinates, unrouted legs, or unavailable weather.
+  coordinates, unrouted legs, or unavailable weather; it also records the Selection Agent's
+  choice and any budget note.
 
 ### Error responses
 
@@ -550,7 +582,7 @@ scripts, so avoid unnecessary runs.
 
 | Provider | Free-tier constraint (verify current limits) | Practical consequence |
 |---|---|---|
-| **Google Gemini** | The free tier is **rate-limited** (requests per minute/day and tokens) with limits that vary by model and region. Requests over the limit return HTTP `429`. | Bursty or repeated planning runs can be throttled. When an agent call is throttled, the affected branch degrades to a partial result with a note instead of failing the whole plan. A lower `GEMINI_MODEL` or slower cadence helps; the paid tier raises limits. |
+| **Google Gemini** | The free tier is **rate-limited** (requests per minute/day and tokens) with limits that vary by model and region. Requests over the limit return HTTP `429`. | Bursty or repeated planning runs can be throttled. A run makes one call per research/planning agent plus at most one Selection call (skipped when fewer than two eligible candidates exist); the Selection Agent is not retried on `429` and falls back immediately. When another agent call is throttled, that branch degrades to a partial result with a note instead of failing the whole plan. A lower `GEMINI_MODEL` or slower cadence helps; the paid tier raises limits. |
 | **SerpApi** | The free plan includes a small number of Google searches per month (documented around 100 at the time of writing). Each flight search and each hotel search consumes searches. | Only a few complete planning runs per month on the free plan. Prefer running the unit tests (mocked) over the end-to-end smoke script during development. |
 | **Geoapify** | The free plan is credit-based with a daily allowance; each places/geocoding request consumes credits. | Each planning run performs several destination searches (attractions, restaurants, other places, geocoding, airports). Heavy testing can exhaust the daily allowance and cause destination research to return partial or empty results. |
 | **OpenRouteService** | The free plan has limited daily requests and lower rate limits than paid tiers. | If the routing quota is exhausted, walking routes/durations cannot be computed. The itinerary is still produced, but walk legs are omitted and the affected days are reported as unrouted (`route data unavailable`) rather than with fabricated distances. |
@@ -577,6 +609,10 @@ Design consequences that follow from these limits (implemented behavior):
 - **No durability/persistence.** `langgraph-checkpoint-postgres` is a declared dependency,
   but `build_graph()` does not attach a checkpointer, so workflow state is not persisted.
 - **No booking, payment, or purchasing.** The plan only links to provider pages.
+- **Selection is model-assisted with a deterministic fallback.** The Selection Agent runs
+  only when at least two eligible candidates exist and Gemini is available; its choice is
+  used only after Python validates the id and the budget, otherwise the deterministic
+  selection is used.
 - **Round trips show only complete options.** Because the flight search performs a single
   return-flight continuation, a round-trip search typically yields one complete option
   (outbound + return). Outbound-only results are not presented as complete round trips.

@@ -787,7 +787,8 @@ def test_graph_has_rank_hotels_between_research_and_itinerary() -> None:
     assert ("rank_hotels", "itinerary_agent") in edges
 
 
-def test_rank_hotels_node_limits_and_orders() -> None:
+@pytest.mark.asyncio
+async def test_rank_hotels_node_limits_and_orders() -> None:
     state = create_initial_state(make_request())
     state["hotel_options"] = [
         HotelOption(
@@ -801,13 +802,14 @@ def test_rank_hotels_node_limits_and_orders() -> None:
         for index in range(8)
     ]
 
-    result = nodes.rank_hotels(state)
+    result = await nodes.rank_hotels(state)
 
     assert len(result["hotel_options"]) == 5
 
 
-def test_rank_hotels_node_without_hotels_returns_empty_update() -> None:
-    assert nodes.rank_hotels(create_initial_state(make_request())) == {}
+@pytest.mark.asyncio
+async def test_rank_hotels_node_without_hotels_returns_empty_update() -> None:
+    assert await nodes.rank_hotels(create_initial_state(make_request())) == {}
 
 
 class FakeMCPClient:
@@ -3616,8 +3618,12 @@ def _cost_hotel(
 
 def test_total_cost_uses_matching_currency() -> None:
     state = create_initial_state(make_request())
-    state["flight_options"] = [_flight_option()]
-    state["hotel_options"] = [_cost_hotel("PLN")]
+    flight = _flight_option()
+    hotel = _cost_hotel("PLN")
+    state["flight_options"] = [flight]
+    state["hotel_options"] = [hotel]
+    state["selected_flight"] = flight
+    state["selected_hotel"] = hotel
 
     plan = nodes.build_travel_plan(state)
 
@@ -3628,6 +3634,8 @@ def test_total_cost_unavailable_when_currencies_differ() -> None:
     state = create_initial_state(make_request())
     state["flight_options"] = [_flight_option()]
     state["hotel_options"] = [_cost_hotel("USD")]
+    state["selected_flight"] = _flight_option()
+    state["selected_hotel"] = _cost_hotel("USD")
 
     plan = nodes.build_travel_plan(state)
 

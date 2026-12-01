@@ -19,6 +19,8 @@ REDUCER_FIELDS = ["flight_options", "places", "notes", "errors"]
 SCALAR_FIELDS = [
     "request",
     "hotel_options",
+    "selected_flight",
+    "selected_hotel",
     "weather",
     "itinerary",
     "estimated_total_cost",
@@ -29,6 +31,8 @@ EXPECTED_FIELDS = {
     "request",
     "flight_options",
     "hotel_options",
+    "selected_flight",
+    "selected_hotel",
     "places",
     "weather",
     "itinerary",
@@ -85,6 +89,8 @@ def test_default_values_for_optional_fields() -> None:
 
     assert state["flight_options"] == []
     assert state["hotel_options"] == []
+    assert state["selected_flight"] is None
+    assert state["selected_hotel"] is None
     assert state["places"] == []
     assert state["weather"] is None
     assert state["itinerary"] == []

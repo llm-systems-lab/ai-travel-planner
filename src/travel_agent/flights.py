@@ -32,6 +32,36 @@ _RETURN_STATUS_INCOMPLETE = ("missing_token", "empty", "failed")
 _CURRENCY_PATTERN = re.compile(CURRENCY_CODE_PATTERN)
 _DATETIME_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S")
 
+# Flight quality weights (each factor normalised to 0..1); price is excluded
+# because the trip budget is applied by the combined selection step.
+_FLIGHT_STOPS_WEIGHT = 2.0
+_FLIGHT_DURATION_WEIGHT = 1.0
+
+
+def flight_quality_scores(flights: list[FlightOption]) -> list[float]:
+    """Quality score per flight, aligned with ``flights``; price is excluded.
+
+    Fewer stops score higher, and shorter durations score higher relative to the
+    other flights in the same list. Price is excluded on purpose: the budget is a
+    ceiling handled by the caller, so the cheapest flight is not favoured here.
+    """
+    if not flights:
+        return []
+    durations = [flight.duration_minutes for flight in flights]
+    low, high = min(durations), max(durations)
+    scores: list[float] = []
+    for flight in flights:
+        stops_score = 1.0 / (1.0 + max(flight.stops, 0))
+        if high == low:
+            duration_score = 1.0
+        else:
+            duration_score = (high - flight.duration_minutes) / (high - low)
+        scores.append(
+            _FLIGHT_STOPS_WEIGHT * stops_score
+            + _FLIGHT_DURATION_WEIGHT * duration_score
+        )
+    return scores
+
 
 @dataclass(frozen=True)
 class FlightExtraction:

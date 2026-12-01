@@ -352,6 +352,32 @@ def rank_hotels(
     return ranked[:limit]
 
 
+def hotel_quality_scores(
+    hotels: list[HotelOption],
+    request: TravelRequest,
+    places: list[Place] | None = None,
+    city_centre: tuple[float, float] | None = None,
+) -> list[float]:
+    """Quality score per hotel, aligned with ``hotels``; price is excluded.
+
+    Combines proximity to the city centre and the researched places, rating,
+    review count, hotel class and the user's preferences. Price is deliberately
+    not part of it: the trip budget is a ceiling, so the cheapest option must
+    never be favoured by quality scoring.
+    """
+    places_centroid = _places_centroid(places)
+    preferences = request.hotel_preferences
+    return [
+        _CENTRE_WEIGHT * _proximity_score(hotel, city_centre)
+        + _PLACES_WEIGHT * _proximity_score(hotel, places_centroid)
+        + _RATING_WEIGHT * _rating_score(hotel)
+        + _REVIEWS_WEIGHT * _reviews_score(hotel)
+        + _CLASS_WEIGHT * _class_score(hotel)
+        + _PREFERENCE_WEIGHT * _preference_score(hotel, preferences)
+        for hotel in hotels
+    ]
+
+
 @dataclass(frozen=True)
 class HotelExtraction:
     """Deterministically parsed hotels plus how the hotel search went."""

@@ -25,6 +25,7 @@ from travel_agent.agents.destination import (
     create_destination_agent,
 )
 from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_agent
+from travel_agent.agents.selection import SelectionChoice, create_selection_agent
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
 from travel_agent.flights import STATUS_NOT_CALLED as FLIGHTS_NOT_CALLED
 from travel_agent.flights import extract_flights
@@ -34,7 +35,6 @@ from travel_agent.hotels import (
 from travel_agent.hotels import (
     extract_hotels,
 )
-from travel_agent.hotels import rank_hotels as _rank_hotels
 from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, RESTAURANT_CATEGORIES
 from travel_agent.itinerary import (
     _end_minutes,
@@ -62,6 +62,13 @@ from travel_agent.schemas import (
     TravelPlan,
     TravelRequest,
     WeatherForecast,
+)
+from travel_agent.selection import (
+    TransportCandidate,
+    TransportSelection,
+    build_candidates,
+    select_candidate,
+    select_transport_options,
 )
 from travel_agent.state import TravelState
 from travel_agent.weather import (
@@ -675,6 +682,19 @@ def _flight_summary(option: FlightOption) -> dict[str, Any]:
     return summary
 
 
+def _selected_first(items: list[Any], selected: Any) -> list[Any]:
+    """Return ``items`` with ``selected`` moved to the front (identity match).
+
+    Leave the order unchanged when ``selected`` is not one of ``items``.
+    """
+    if selected is None:
+        return list(items)
+    rest = [item for item in items if item is not selected]
+    if len(rest) == len(items):
+        return list(items)
+    return [selected, *rest]
+
+
 def _itinerary_prompt(
     state: TravelState, selection: PlaceSelection | None = None
 ) -> str:
@@ -686,13 +706,18 @@ def _itinerary_prompt(
     place_summaries = [
         _place_summary(place, cluster) for place, cluster in selection_pairs
     ]
+    hotels = _selected_first(
+        state.get("hotel_options", []), state.get("selected_hotel")
+    )
     payload: dict[str, Any] = {
         "trip": _request_summary(request),
-        "hotels": [_hotel_summary(hotel) for hotel in state.get("hotel_options", [])],
+        "hotels": [_hotel_summary(hotel) for hotel in hotels],
         "places": place_summaries,
     }
 
-    flights = state.get("flight_options", [])
+    flights = _selected_first(
+        state.get("flight_options", []), state.get("selected_flight")
+    )
     if flights:
         payload["flights"] = [_flight_summary(option) for option in flights[:4]]
 
@@ -888,22 +913,173 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
     }
 
 
-def rank_hotels(state: TravelState) -> dict[str, Any]:
-    """Rank hotels after both research agents have finished.
+def _selection_request_summary(request: TravelRequest) -> dict[str, Any]:
+    """Return only the request fields the Selection Agent needs."""
+    return {
+        "origin": request.origin,
+        "destination": request.destination,
+        "departure_date": request.departure_date.isoformat(),
+        "return_date": request.return_date.isoformat(),
+        "adults": request.adults,
+        "currency": request.currency,
+        "total_budget": (
+            str(request.total_budget) if request.total_budget is not None else None
+        ),
+        "interests": request.interests,
+        "travel_pace": request.travel_pace,
+        "hotel_preferences": request.hotel_preferences,
+    }
 
-    Uses the destination city centre (the weather forecast coordinates) as the
-    primary location reference and the researched places as a secondary signal.
-    Performs no API or LLM calls.
+
+def _candidate_payload(candidate: TransportCandidate) -> dict[str, Any]:
+    """Return compact, normalized candidate data (no raw provider payloads)."""
+    flight = candidate.flight
+    hotel = candidate.hotel
+    return {
+        "id": candidate.id,
+        "flight": {
+            "airline": flight.airline,
+            "flight_number": flight.flight_number,
+            "stops": flight.stops,
+            "duration_minutes": flight.duration_minutes,
+            "departure_at": flight.departure_at.isoformat(),
+            "arrival_at": flight.arrival_at.isoformat(),
+            "has_return": flight.has_return,
+        },
+        "hotel": {
+            "name": hotel.name,
+            "hotel_class": hotel.hotel_class,
+            "rating": float(hotel.rating) if hotel.rating is not None else None,
+            "review_count": hotel.review_count,
+            "price_per_night": (
+                str(hotel.price_per_night)
+                if hotel.price_per_night is not None
+                else None
+            ),
+            "amenities": hotel.amenities,
+        },
+        "total_price": str(candidate.total) if candidate.total is not None else None,
+        "currency": candidate.currency,
+    }
+
+
+def _selection_prompt(
+    candidates: list[TransportCandidate], request: TravelRequest
+) -> str:
+    payload = {
+        "request": _selection_request_summary(request),
+        "combinations": [_candidate_payload(candidate) for candidate in candidates],
+    }
+    return (
+        "Choose the single best flight and hotel combination for this trip.\n\n"
+        f"{json.dumps(payload, indent=2)}\n\n"
+        "Return the `combination_id` of exactly one combination from the list "
+        "above, with a short explanation. Do not invent ids, options or prices."
+    )
+
+
+async def _select_with_model(
+    selection: TransportSelection,
+    request: TravelRequest,
+    places: list[Place] | None,
+    city_centre: tuple[float, float] | None,
+) -> tuple[TransportCandidate, str] | None:
+    """Ask the Selection Agent to choose; return ``(candidate, explanation)``.
+
+    Returns ``None`` (so the caller keeps the deterministic selection) when there
+    are fewer than two eligible candidates, Gemini is unavailable or errors, the
+    response is not structured, or the chosen id is invalid or over budget. Rate
+    limits are not retried, to conserve the free-tier quota.
+    """
+    candidates = build_candidates(
+        selection.flights,
+        selection.hotels,
+        request,
+        places=places,
+        city_centre=city_centre,
+    )
+    if len(candidates) < 2:
+        return None
+    try:
+        agent = await create_selection_agent()
+        result = await agent.ainvoke(
+            {
+                "messages": [
+                    {"role": "user", "content": _selection_prompt(candidates, request)}
+                ]
+            }
+        )
+    except Exception as exc:
+        logger.warning(
+            "Selection Agent unavailable; using deterministic selection: %s", exc
+        )
+        return None
+
+    choice = result.get("structured_response") if isinstance(result, dict) else None
+    if not isinstance(choice, SelectionChoice):
+        logger.warning(
+            "Selection Agent returned no structured choice; using deterministic "
+            "selection."
+        )
+        return None
+    candidate = select_candidate(candidates, choice.combination_id, request)
+    if candidate is None:
+        logger.warning(
+            "Selection Agent chose an invalid combination id %r; using "
+            "deterministic selection.",
+            choice.combination_id,
+        )
+        return None
+    return candidate, choice.explanation
+
+
+async def rank_hotels(state: TravelState) -> dict[str, Any]:
+    """Select the best flight + hotel combination (deterministic, model-assisted).
+
+    Runs after both research agents and before the Itinerary Agent. Python builds
+    the candidate combinations and the deterministic selection; when at least two
+    eligible candidates exist and Gemini is available, the Selection Agent picks
+    one and its valid id overrides the deterministic choice. Any failure keeps the
+    deterministic selection, so the budget ceiling is always enforced. The chosen
+    combination leads ``hotel_options`` and is exposed through
+    ``selected_flight``/``selected_hotel``; a note is added when the requested
+    budget could not be met or enforced.
     """
     request = state.get("request")
+    if request is None:
+        return {}
+    flights = state.get("flight_options", [])
     hotels = state.get("hotel_options", [])
-    if request is None or not hotels:
+    if not flights and not hotels:
         return {}
 
     weather = state.get("weather")
     centre = (weather.latitude, weather.longitude) if weather is not None else None
+    places = state.get("places")
 
-    return {"hotel_options": _rank_hotels(hotels, request, state.get("places"), centre)}
+    selection = select_transport_options(
+        flights, hotels, request, places=places, city_centre=centre
+    )
+
+    chosen = await _select_with_model(selection, request, places, centre)
+    if chosen is not None:
+        candidate, explanation = chosen
+        selection = TransportSelection(
+            flights=_selected_first(selection.flights, candidate.flight),
+            hotels=_selected_first(selection.hotels, candidate.hotel),
+            selected_flight=candidate.flight,
+            selected_hotel=candidate.hotel,
+            notes=[*selection.notes, f"Flight and hotel selection: {explanation}"],
+        )
+
+    update: dict[str, Any] = {"hotel_options": selection.hotels}
+    if selection.selected_flight is not None:
+        update["selected_flight"] = selection.selected_flight
+    if selection.selected_hotel is not None:
+        update["selected_hotel"] = selection.selected_hotel
+    if selection.notes:
+        update["notes"] = selection.notes
+    return update
 
 
 def _has_research(state: TravelState) -> bool:
@@ -1442,26 +1618,21 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
 
 
 def _estimate_total_cost(state: TravelState) -> Decimal | None:
-    """Cheapest flight plus cheapest hotel total, only in one known currency."""
+    """Selected flight plus selected hotel total, only in one known currency.
+
+    Uses the combination chosen by the post-research selection step rather than
+    the cheapest available options. Returns ``None`` when either selected option
+    or its price is missing, or when the two prices are not both in the requested
+    currency, so incomparable amounts are never added together.
+    """
     currency = state["request"].currency
-    flights = state.get("flight_options", [])
-    hotels = state.get("hotel_options", [])
-
-    if any(option.currency != currency for option in flights):
+    flight = state.get("selected_flight")
+    hotel = state.get("selected_hotel")
+    if flight is None or hotel is None or hotel.price_total is None:
         return None
-
-    hotel_totals = [
-        hotel.price_total
-        for hotel in hotels
-        if hotel.currency == currency and hotel.price_total is not None
-    ]
-    if len(hotel_totals) != len(hotels):
+    if flight.currency != currency or hotel.currency != currency:
         return None
-
-    if not flights or not hotel_totals:
-        return None
-
-    return min(option.price for option in flights) + min(hotel_totals)
+    return flight.price + hotel.price_total
 
 
 def _cost_unavailable_note(state: TravelState) -> str:
@@ -1716,8 +1887,12 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
         notes.append(_cost_unavailable_note(state))
     plan = TravelPlan(
         request=request,
-        flight_options=list(state.get("flight_options", [])),
-        hotel_options=list(state.get("hotel_options", [])),
+        flight_options=_selected_first(
+            list(state.get("flight_options", [])), state.get("selected_flight")
+        ),
+        hotel_options=_selected_first(
+            list(state.get("hotel_options", [])), state.get("selected_hotel")
+        ),
         weather=state.get("weather"),
         places=list(state.get("places", [])),
         itinerary=list(state.get("itinerary", [])),
