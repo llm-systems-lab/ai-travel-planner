@@ -1898,6 +1898,8 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
         itinerary=list(state.get("itinerary", [])),
         estimated_total_cost=cost,
         currency=request.currency,
+        selected_flight=state.get("selected_flight"),
+        selected_hotel=state.get("selected_hotel"),
         notes=notes,
     )
     quality = _assess_plan_quality(plan)
@@ -2115,6 +2117,85 @@ def _return_flight_line(option: FlightOption) -> str:
     return "".join(parts)
 
 
+def _stay_nights(request: TravelRequest) -> int:
+    """Return the number of nights from the trip departure and return dates."""
+    return (request.return_date - request.departure_date).days
+
+
+def _night_label(nights: int) -> str:
+    return f"{nights} night" if nights == 1 else f"{nights} nights"
+
+
+def _adults_label(adults: int) -> str:
+    return f"{adults} adult" if adults == 1 else f"{adults} adults"
+
+
+def _cost_breakdown_lines(plan: TravelPlan) -> list[str]:
+    """Render the selected flight + selected hotel cost breakdown.
+
+    The flight price is the whole-itinerary (round-trip) price returned by the
+    provider and is used as-is. The total is ``plan.estimated_total_cost`` and is
+    never re-summed here, so the displayed total always matches the breakdown.
+    """
+    flight = plan.selected_flight
+    hotel = plan.selected_hotel
+    if flight is None and hotel is None:
+        return []
+
+    request = plan.request
+    currency = plan.currency
+    round_trip = request.return_date > request.departure_date
+    label = "Round-trip flights" if round_trip else "Flights"
+    flight_label = f"{label} ({_adults_label(request.adults)})"
+
+    if flight is None:
+        flight_line = f"- {flight_label}: unavailable"
+    elif flight.currency != currency:
+        flight_line = f"- {flight_label}: unavailable (currency mismatch)"
+    else:
+        flight_line = f"- {flight_label}: {flight.price} {currency}"
+
+    nights = _night_label(_stay_nights(request))
+    if hotel is None:
+        hotel_line = "- Hotel: unavailable"
+    elif hotel.price_total is None:
+        hotel_line = f"- Hotel: {_escape(hotel.name)} — price unavailable ({nights})"
+    elif hotel.currency != currency:
+        hotel_line = f"- Hotel: {_escape(hotel.name)} — unavailable (currency mismatch)"
+    else:
+        hotel_line = (
+            f"- Hotel: {_escape(hotel.name)} — {hotel.price_total} {currency} "
+            f"({nights})"
+        )
+
+    if plan.estimated_total_cost is not None:
+        total_line = f"- Total: {plan.estimated_total_cost} {currency}"
+    else:
+        total_line = "- Total: unavailable"
+    return [flight_line, hotel_line, total_line]
+
+
+def _selected_hotel_lines(plan: TravelPlan) -> list[str]:
+    """Render the stay details for the hotel used in the cost estimate."""
+    hotel = plan.selected_hotel
+    if hotel is None:
+        return []
+    request = plan.request
+    nights = _night_label(_stay_nights(request))
+    price = (
+        f"{hotel.price_total} {hotel.currency}"
+        if hotel.price_total is not None and hotel.currency is not None
+        else "price unavailable"
+    )
+    return [
+        f"Selected hotel: {_escape(hotel.name)}",
+        f"Check-in: {request.departure_date}",
+        f"Check-out: {request.return_date}",
+        f"Duration: {nights}",
+        f"Price: {price}",
+    ]
+
+
 def _format_plan(plan: TravelPlan) -> str:
     request = plan.request
     lines = [
@@ -2137,7 +2218,11 @@ def _format_plan(plan: TravelPlan) -> str:
 
     if plan.hotel_options:
         lines.append("Hotels:")
-        lines.extend(_hotel_line(hotel) for hotel in plan.hotel_options)
+        for hotel in plan.hotel_options:
+            line = _hotel_line(hotel)
+            if hotel is plan.selected_hotel:
+                line += "  [Selected for cost estimate]"
+            lines.append(line)
 
     weather_days = _trip_weather_days(plan)
     if weather_days:
@@ -2170,6 +2255,21 @@ def _format_plan(plan: TravelPlan) -> str:
         lines.append(
             f"Estimated total cost: {plan.estimated_total_cost} {plan.currency}"
         )
+        lines.append("")
+
+    breakdown = _cost_breakdown_lines(plan)
+    if breakdown:
+        if plan.estimated_total_cost is not None:
+            lines.append("Cost breakdown:")
+        else:
+            lines.append("")
+            lines.append("Cost breakdown:")
+        lines.extend(breakdown)
+
+    selected_hotel = _selected_hotel_lines(plan)
+    if selected_hotel:
+        lines.append("")
+        lines.extend(selected_hotel)
 
     if plan.notes:
         lines.append("Notes:")

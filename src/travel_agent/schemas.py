@@ -243,4 +243,8 @@ class TravelPlan(BaseModel):
     itinerary: list[ItineraryDay] = Field(default_factory=list)
     estimated_total_cost: Decimal | None = Field(default=None, ge=0)
     currency: CurrencyCode
+    # The combination used for ``estimated_total_cost`` so the rendered cost
+    # breakdown uses exactly the same options (never re-derived from the lists).
+    selected_flight: FlightOption | None = None
+    selected_hotel: HotelOption | None = None
     notes: list[str] = Field(default_factory=list)

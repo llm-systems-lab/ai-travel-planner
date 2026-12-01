@@ -3667,6 +3667,82 @@ def test_total_cost_unavailable_with_mixed_hotel_currencies() -> None:
     assert any("not all in the requested currency" in note for note in plan.notes)
 
 
+def test_cost_breakdown_matches_total_and_marks_selected_hotel() -> None:
+    state = create_initial_state(make_request())
+    flight = _flight_option()
+    hotel = _cost_hotel("PLN", Decimal("800"))
+    other = _cost_hotel("PLN", Decimal("100")).model_copy(
+        update={"name": "Other Hotel"}
+    )
+    state["flight_options"] = [flight]
+    state["hotel_options"] = [hotel, other]
+    state["selected_flight"] = flight
+    state["selected_hotel"] = hotel
+
+    text = nodes._format_plan(nodes.build_travel_plan(state))
+
+    assert "Estimated total cost: 1300 PLN" in text
+    assert "Cost breakdown:" in text
+    assert "- Round-trip flights (1 adult): 500 PLN" in text
+    assert "- Hotel: Hotel — 800 PLN (2 nights)" in text
+    assert "- Total: 1300 PLN" in text
+    # Every hotel is kept, but only the cost-estimate hotel is marked.
+    assert "- Other Hotel (100 PLN)" in text
+    assert text.count("[Selected for cost estimate]") == 1
+    assert "- Hotel (800 PLN)  [Selected for cost estimate]" in text
+    # Selected-hotel stay details come from the trip dates.
+    assert "Selected hotel: Hotel" in text
+    assert "Check-in: 2026-12-15" in text
+    assert "Check-out: 2026-12-17" in text
+    assert "Duration: 2 nights" in text
+    assert "Price: 800 PLN" in text
+
+
+def test_cost_breakdown_unavailable_without_flight() -> None:
+    state = create_initial_state(make_request())
+    hotel = _cost_hotel("PLN", Decimal("800"))
+    state["hotel_options"] = [hotel]
+    state["selected_hotel"] = hotel
+
+    text = nodes._format_plan(nodes.build_travel_plan(state))
+
+    assert "Estimated total cost:" not in text
+    assert "- Round-trip flights (1 adult): unavailable" in text
+    assert "- Total: unavailable" in text
+    assert "Price: 800 PLN" in text
+
+
+def test_cost_breakdown_withholds_total_on_currency_mismatch() -> None:
+    state = create_initial_state(make_request())
+    flight = _flight_option()
+    hotel = _cost_hotel("USD", Decimal("800"))
+    state["flight_options"] = [flight]
+    state["hotel_options"] = [hotel]
+    state["selected_flight"] = flight
+    state["selected_hotel"] = hotel
+
+    text = nodes._format_plan(nodes.build_travel_plan(state))
+
+    assert "Estimated total cost:" not in text
+    assert "- Hotel: Hotel — unavailable (currency mismatch)" in text
+    assert "- Total: unavailable" in text
+
+
+def test_cost_breakdown_hotel_without_price() -> None:
+    state = create_initial_state(make_request())
+    flight = _flight_option()
+    hotel = _cost_hotel("PLN", None)
+    state["flight_options"] = [flight]
+    state["hotel_options"] = [hotel]
+    state["selected_flight"] = flight
+    state["selected_hotel"] = hotel
+
+    text = nodes._format_plan(nodes.build_travel_plan(state))
+
+    assert "- Hotel: Hotel — price unavailable (2 nights)" in text
+    assert "- Total: unavailable" in text
+
+
 def _flight_tool_messages(
     airline: str = "PARSED", *, with_return: bool = True
 ) -> list[Any]:
