@@ -111,14 +111,14 @@ def test_round_trip_parses_both_directions() -> None:
     assert flight.currency == "PLN"
 
 
-def test_missing_return_is_parsed_as_outbound_only() -> None:
+def test_missing_return_round_trip_yields_no_complete_option() -> None:
     extraction = extract_flights(
         _messages(_payload([_option()], return_status="missing_token")), "PLN"
     )
 
-    flight = extraction.flights[0]
-    assert flight.has_return is False
-    assert flight.return_departure_at is None
+    assert extraction.status == STATUS_NO_RESULTS
+    assert extraction.flights == []
+    assert any("outbound-only" in note for note in extraction.notes)
 
 
 def test_connecting_and_direct_itineraries() -> None:
@@ -264,7 +264,7 @@ def test_top_level_return_option_is_attached() -> None:
     assert flight.return_stops == 0
 
 
-def test_top_level_return_only_attached_to_selected_option() -> None:
+def test_round_trip_keeps_only_the_option_that_has_the_return() -> None:
     first = _option(departure_token="token-1")
     second = _option(
         legs=[
@@ -281,8 +281,62 @@ def test_top_level_return_only_attached_to_selected_option() -> None:
 
     flights = extract_flights(_messages(payload), "PLN").flights
 
+    assert len(flights) == 1
+    assert flights[0].flight_number == "LO 123"
     assert flights[0].has_return is True
-    assert flights[1].has_return is False
+
+
+def _return_from(number: str, dep_time: str = "2026-12-17 17:00") -> dict[str, Any]:
+    return {
+        "flights": [
+            _leg(
+                flight_number=number,
+                dep="LHR",
+                arr="WAW",
+                dep_time=dep_time,
+                arr_time="2026-12-17 20:00",
+            )
+        ]
+    }
+
+
+def test_round_trip_with_multiple_return_pairs_is_kept() -> None:
+    payload = _payload(
+        [
+            _option(
+                legs=[_leg(flight_number="LO 1")],
+                departure_token="token-1",
+                return_option=_return_from("LO 11"),
+            ),
+            _option(
+                legs=[_leg(flight_number="LO 2")],
+                departure_token="token-2",
+                return_option=_return_from("LO 22", dep_time="2026-12-17 18:00"),
+            ),
+        ],
+        return_status="available",
+    )
+
+    flights = extract_flights(_messages(payload), "PLN").flights
+
+    assert [flight.flight_number for flight in flights] == ["LO 1", "LO 2"]
+    assert all(flight.has_return for flight in flights)
+    assert [flight.return_flight_number for flight in flights] == ["LO 11", "LO 22"]
+
+
+def test_round_trip_drops_options_without_a_return() -> None:
+    payload = _payload(
+        [
+            _option(departure_token="token-1", return_option=_return_from("LO 11")),
+            _option(departure_token="token-2"),
+        ],
+        return_status="available",
+    )
+
+    flights = extract_flights(_messages(payload), "PLN").flights
+
+    assert len(flights) == 1
+    assert flights[0].return_flight_number == "LO 11"
 
 
 def test_selection_prefers_best_flights_before_other_flights() -> None:
@@ -303,17 +357,19 @@ def test_selection_prefers_best_flights_before_other_flights() -> None:
 
     flights = extract_flights(_messages(payload), "PLN").flights
 
-    assert flights[0].has_return is False
-    assert flights[1].has_return is True
+    assert len(flights) == 1
+    assert flights[0].flight_number == "LO 300"
+    assert flights[0].has_return is True
 
 
-def test_no_valid_token_means_no_return_leg() -> None:
+def test_no_valid_token_means_no_complete_option() -> None:
     payload = _payload([_option(departure_token=None)], return_status="missing_token")
     payload["return_option"] = _return_option()
 
-    flights = extract_flights(_messages(payload), "PLN").flights
+    extraction = extract_flights(_messages(payload), "PLN")
 
-    assert flights[0].has_return is False
+    assert extraction.flights == []
+    assert extraction.status == STATUS_NO_RESULTS
 
 
 def test_extraction_does_not_mutate_payload() -> None:
@@ -336,9 +392,10 @@ def test_return_status_is_preserved() -> None:
     assert extraction.return_status == "empty"
 
 
-def test_missing_top_level_return_option_leaves_outbound_only() -> None:
+def test_missing_top_level_return_option_yields_no_complete_option() -> None:
     payload = _payload([_option()], return_status="empty")
 
-    flights = extract_flights(_messages(payload), "PLN").flights
+    extraction = extract_flights(_messages(payload), "PLN")
 
-    assert flights[0].has_return is False
+    assert extraction.flights == []
+    assert extraction.status == STATUS_NO_RESULTS

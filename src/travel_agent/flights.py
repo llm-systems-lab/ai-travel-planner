@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from travel_agent.places import tool_message_payload
-from travel_agent.schemas import FlightOption
+from travel_agent.schemas import CURRENCY_CODE_PATTERN, FlightOption
 
 FLIGHT_TOOL_NAMES = ("search_flights", "travel-search_search_flights")
 
@@ -24,7 +24,12 @@ STATUS_FAILED = "failed"
 STATUS_NO_RESULTS = "no_results"
 STATUS_AVAILABLE = "available"
 
-_CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
+# ``return_status`` values that mean the search was a round trip. ``one_way``
+# (and a missing status, e.g. a bare continuation response) are not round trips.
+_RETURN_STATUS_ONE_WAY = "one_way"
+_RETURN_STATUS_INCOMPLETE = ("missing_token", "empty", "failed")
+
+_CURRENCY_PATTERN = re.compile(CURRENCY_CODE_PATTERN)
 _DATETIME_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S")
 
 
@@ -268,6 +273,11 @@ def extract_flights(messages: list[Any], fallback_currency: str) -> FlightExtrac
         status = payload.get("return_status")
         if isinstance(status, str):
             return_status = status
+        # A round trip needs a return leg in every option it displays; whether a
+        # response is a round trip is signalled by a non-``one_way`` status.
+        round_trip = (
+            return_status is not None and return_status != _RETURN_STATUS_ONE_WAY
+        )
 
         currency = _resolve_currency(payload, fallback_currency)
         # The MCP tool stores the continuation result at the top level; attach it
@@ -282,6 +292,10 @@ def extract_flights(messages: list[Any], fallback_currency: str) -> FlightExtrac
                 candidate = {**option, "return_option": top_level_return}
             flight = _build_option(candidate, currency)
             if flight is None:
+                continue
+            # Never present an outbound-only option as a complete round trip: a
+            # single return flight belongs only to the option that carried it.
+            if round_trip and not flight.has_return:
                 continue
             key = _dedupe_key(flight)
             if key in seen:
@@ -305,6 +319,11 @@ def extract_flights(messages: list[Any], fallback_currency: str) -> FlightExtrac
     notes: list[str] = []
     if return_status == "failed":
         notes.append("Return flights could not be retrieved due to a provider error.")
+    if not flights and return_status in _RETURN_STATUS_INCOMPLETE:
+        notes.append(
+            "No complete round-trip flight options were available; outbound-only "
+            "results were not presented as round trips."
+        )
 
     return FlightExtraction(
         flights=flights,

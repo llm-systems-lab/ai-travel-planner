@@ -265,8 +265,10 @@ def test_rank_hotels_missing_coordinates_does_not_crash() -> None:
 
 
 def test_parse_price_variants() -> None:
-    assert parse_price("$1,234") == (Decimal("1234"), "USD")
+    # ``$`` is ambiguous (USD, CAD, AUD, ...), so no currency is asserted.
+    assert parse_price("$1,234") == (Decimal("1234"), None)
     assert parse_price("€90") == (Decimal("90"), "EUR")
+    assert parse_price("£90") == (Decimal("90"), "GBP")
     assert parse_price("PLN 250") == (Decimal("250"), "PLN")
     assert parse_price("no price") is None
     assert parse_price(None) is None
@@ -299,9 +301,108 @@ def test_hotel_from_property_extracts_fields() -> None:
     assert hotel.hotel_class == 4
     assert hotel.price_per_night == Decimal("120")
     assert hotel.price_total == Decimal("360")
-    assert hotel.currency == "USD"
+    # A bare ``$`` is ambiguous and must not be interpreted as USD.
+    assert hotel.currency is None
     assert hotel.website_url == "https://hotel.example"
     assert hotel.booking_url == "https://booking.example/hotel"
+
+
+def test_hotel_from_property_explicit_currency_code() -> None:
+    prop = {"name": "Central Hotel", "currency": "EUR", "total_rate": "$360"}
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.currency == "EUR"
+
+
+def test_hotel_from_property_price_currency_code() -> None:
+    prop = {
+        "name": "Central Hotel",
+        "total_rate": {"lowest": "$360", "currency": "usd"},
+    }
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.currency == "USD"
+
+
+def test_hotel_from_property_eur_symbol() -> None:
+    prop = {"name": "Central Hotel", "total_rate": "€360"}
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.currency == "EUR"
+
+
+def test_hotel_from_property_gbp_symbol() -> None:
+    prop = {"name": "Central Hotel", "rate_per_night": "£120"}
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.currency == "GBP"
+
+
+def test_hotel_from_property_ambiguous_dollar_and_no_evidence() -> None:
+    prop = {"name": "Central Hotel", "total_rate": "$360"}
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.price_total == Decimal("360")
+    assert hotel.currency is None
+
+
+def test_hotel_from_property_missing_currency_information() -> None:
+    prop = {"name": "Central Hotel", "total_rate": "360"}
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.currency is None
+
+
+def test_hotel_from_property_confirmed_default_currency() -> None:
+    prop = {"name": "Central Hotel", "total_rate": "$360"}
+
+    hotel = hotel_from_property(
+        prop,
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+        default_currency="EUR",
+    )
+
+    assert hotel is not None
+    assert hotel.currency == "EUR"
+
+
+def test_hotel_from_property_explicit_code_beats_default_currency() -> None:
+    prop = {"name": "Central Hotel", "currency": "USD", "total_rate": "$360"}
+
+    hotel = hotel_from_property(
+        prop,
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+        default_currency="EUR",
+    )
+
+    assert hotel is not None
+    assert hotel.currency == "USD"
 
 
 def test_hotel_from_property_without_urls_or_price() -> None:

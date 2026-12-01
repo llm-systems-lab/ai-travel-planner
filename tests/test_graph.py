@@ -3602,6 +3602,63 @@ def test_format_plan_omits_flights_when_none() -> None:
     assert "Flights:" not in nodes._format_plan(plan)
 
 
+def _cost_hotel(
+    currency: str, price_total: Decimal | None = Decimal("800")
+) -> HotelOption:
+    return HotelOption(
+        name="Hotel",
+        currency=currency,
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 17),
+        price_total=price_total,
+    )
+
+
+def test_total_cost_uses_matching_currency() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = [_flight_option()]
+    state["hotel_options"] = [_cost_hotel("PLN")]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert plan.estimated_total_cost == Decimal("1300")
+
+
+def test_total_cost_unavailable_when_currencies_differ() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = [_flight_option()]
+    state["hotel_options"] = [_cost_hotel("USD")]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert plan.estimated_total_cost is None
+    assert any("not all in the requested currency" in note for note in plan.notes)
+    assert "Estimated total cost:" not in nodes._format_plan(plan)
+
+
+def test_total_cost_unavailable_without_hotels() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = [_flight_option()]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert plan.estimated_total_cost is None
+    assert any(
+        "requires at least one flight and one hotel" in note for note in plan.notes
+    )
+
+
+def test_total_cost_unavailable_with_mixed_hotel_currencies() -> None:
+    state = create_initial_state(make_request())
+    state["flight_options"] = [_flight_option()]
+    state["hotel_options"] = [_cost_hotel("PLN"), _cost_hotel("EUR")]
+
+    plan = nodes.build_travel_plan(state)
+
+    assert plan.estimated_total_cost is None
+    assert any("not all in the requested currency" in note for note in plan.notes)
+
+
 def _flight_tool_messages(
     airline: str = "PARSED", *, with_return: bool = True
 ) -> list[Any]:

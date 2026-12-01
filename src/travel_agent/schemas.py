@@ -1,5 +1,6 @@
 """Pydantic schemas for the Travel Planning Agent."""
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -8,12 +9,28 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 TravelPace = Literal["relaxed", "moderate", "packed"]
 MealPeriod = Literal["breakfast", "lunch", "dinner"]
-CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+# Single source of truth for the currency-code shape, shared by the domain
+# models, the flight/hotel parsers and the MCP servers.
+CURRENCY_CODE_PATTERN = r"^[A-Z]{3}$"
+_CURRENCY_CODE_RE = re.compile(CURRENCY_CODE_PATTERN)
+CurrencyCode = Annotated[str, Field(pattern=CURRENCY_CODE_PATTERN)]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
 Rating = Annotated[float, Field(ge=0, le=5)]
 
 MAX_TRIP_DAYS = 90
+
+
+def normalize_currency_code(value: object) -> str | None:
+    """Return an upper-case 3-letter currency code, or ``None``.
+
+    Used wherever a currency code must be validated outside a Pydantic model
+    (provider payloads, MCP tool arguments, price strings).
+    """
+    if not isinstance(value, str):
+        return None
+    code = value.strip().upper()
+    return code if _CURRENCY_CODE_RE.fullmatch(code) else None
 
 
 class TravelRequest(BaseModel):
@@ -32,7 +49,7 @@ class TravelRequest(BaseModel):
 
     children_ages: list[int] = Field(default_factory=list)
     total_budget: float | None = Field(default=None, gt=0)
-    currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
+    currency: str = Field(default="EUR", pattern=CURRENCY_CODE_PATTERN)
     interests: list[str] = Field(default_factory=list)
     travel_pace: TravelPace = "moderate"
     hotel_preferences: list[str] = Field(default_factory=list)

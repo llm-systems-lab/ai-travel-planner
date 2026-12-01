@@ -145,14 +145,14 @@ async def test_round_trip_flows_from_mcp_response_to_telegram() -> None:
     extraction = extract_flights(_messages(tool_result), "EUR")
 
     assert extraction.status == "available"
-    assert len(extraction.flights) == 2
-    selected, alternative = extraction.flights
+    # Only the continued outbound option has a return, so it is the only
+    # complete round-trip option; outbound-only options are not presented.
+    assert len(extraction.flights) == 1
+    selected = extraction.flights[0]
     assert selected.has_return is True
     assert selected.return_departure_at == datetime(2026, 12, 17, 18, 0)
     assert selected.return_arrival_at == datetime(2026, 12, 17, 21, 0)
     assert selected.return_flight_number == "LO 9"
-    # Only the continued outbound option received the return leg.
-    assert alternative.has_return is False
 
     # Itinerary constraint uses the return departure (18:00), not the outbound
     # departure (08:00): 18:00 - 180 min = 15:00.
@@ -192,8 +192,8 @@ async def test_round_trip_flows_from_mcp_response_to_telegram() -> None:
 
     plan = nodes.build_travel_plan(_state_with_flights(extraction.flights))
 
+    assert len(plan.flight_options) == 1
     assert plan.flight_options[0].return_departure_at == datetime(2026, 12, 17, 18, 0)
-    assert plan.flight_options[1].has_return is False
 
     text = nodes._format_plan(plan)
     expected_outbound = (
@@ -202,6 +202,7 @@ async def test_round_trip_flows_from_mcp_response_to_telegram() -> None:
     )
     assert expected_outbound in text
     assert "Return: LOT LO 9 LHR -> WAW 2026-12-17 18:00 -> 2026-12-17 21:00" in text
+    assert "Outbound: LOT LO 2" not in text
 
 
 @pytest.mark.asyncio
@@ -230,28 +231,13 @@ async def test_round_trip_without_return_details_is_conservative() -> None:
     assert client.search_flights.await_count == 1
 
     extraction = extract_flights(_messages(tool_result), "EUR")
-    assert extraction.flights[0].has_return is False
+    assert extraction.flights == []
+    assert extraction.status == "no_results"
+    assert any("outbound-only" in note for note in extraction.notes)
 
-    days = [
-        ItineraryDay(
-            date=date(2026, 12, 17),
-            title="Departure",
-            activities=[
-                ItineraryActivity(
-                    name="Any",
-                    category="tourism.attraction",
-                    time="12:00",
-                    end_time="13:00",
-                )
-            ],
-        )
-    ]
-    _, _, issues = validate_itinerary(days, _request(), extraction.flights)
-    assert any("kept free" in issue for issue in issues)
+    plan = nodes.build_travel_plan(_state_with_flights(extraction.flights))
+    text = nodes._format_plan(plan)
 
-    text = nodes._format_plan(
-        nodes.build_travel_plan(_state_with_flights(extraction.flights))
-    )
-
-    assert "Return flight details are unavailable." in text
-    assert "  Return:" not in text
+    assert "Flights:" not in text
+    assert "Outbound:" not in text
+    assert "No flight options are available for this plan." in text

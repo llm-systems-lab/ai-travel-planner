@@ -520,6 +520,156 @@ async def test_search_hotels_returns_only_hotels() -> None:
     assert result["hotels"][0]["name"] == "Central Hotel"
 
 
+@pytest.mark.asyncio
+async def test_search_hotels_forwards_currency() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {"properties": []}
+    ctx = _context(client)
+
+    await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    client.search_hotels.assert_awaited_once_with(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_parses_requested_currency() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "properties": [
+            {
+                "name": "Hotel de Ville",
+                "total_rate": "€800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+            }
+        ]
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["hotels"][0]["currency"] == "EUR"
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_ambiguous_dollar_is_not_assumed_usd() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "properties": [
+            {
+                "name": "Hotel Dollar",
+                "total_rate": "$800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+            }
+        ]
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["hotels"][0]["currency"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_confirmed_requested_currency() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "search_parameters": {"engine": "google_hotels", "currency": "EUR"},
+        "properties": [
+            {
+                "name": "Hotel Euro",
+                "total_rate": "$800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+            }
+        ],
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["hotels"][0]["currency"] == "EUR"
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_unconfirmed_requested_currency() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "search_parameters": {"engine": "google_hotels", "currency": "USD"},
+        "properties": [
+            {
+                "name": "Hotel Unknown",
+                "total_rate": "$800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+            }
+        ],
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["hotels"][0]["currency"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_explicit_currency_code_in_response() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "properties": [
+            {
+                "name": "Hotel Pound",
+                "currency": "GBP",
+                "total_rate": "$800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+            }
+        ]
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["hotels"][0]["currency"] == "GBP"
+
+
 def _hotel_tool_message(payload: Any) -> ToolMessage:
     return ToolMessage(
         content=json.dumps(payload),

@@ -14,7 +14,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from travel_agent.places import tool_message_payload
-from travel_agent.schemas import HotelOption, Place, TravelRequest
+from travel_agent.schemas import (
+    HotelOption,
+    Place,
+    TravelRequest,
+    normalize_currency_code,
+)
 
 MAX_HOTELS = 5
 
@@ -38,22 +43,27 @@ _NEUTRAL = 0.5
 _LOCATION_SCALE_KM = 5.0
 _MAX_REVIEWS = 2000
 
-_CURRENCY_SYMBOLS: dict[str, str] = {
-    "$": "USD",
+# Only unambiguous symbols are mapped here. ``$`` is deliberately excluded
+# because it is shared by USD, CAD, AUD, NZD, HKD, SGD and others, so a bare
+# ``$`` must never be read as USD without stronger evidence.
+_UNAMBIGUOUS_SYMBOLS: dict[str, str] = {
     "€": "EUR",
     "£": "GBP",
     "₽": "RUB",
     "zł": "PLN",
-    "PLN": "PLN",
-    "USD": "USD",
-    "EUR": "EUR",
-    "GBP": "GBP",
 }
+_CODE_IN_TEXT_RE = re.compile(r"(?<![A-Z])([A-Z]{3})(?![A-Z])")
 _NUMBER_RE = re.compile(r"[0-9][0-9,.\s]*[0-9]|[0-9]")
 
 
-def parse_price(text: str | None) -> tuple[Decimal, str] | None:
-    """Parse a SerpApi price string such as ``"$1,234"`` into amount + currency."""
+def parse_price(text: str | None) -> tuple[Decimal, str | None] | None:
+    """Parse a SerpApi price string such as ``"$1,234"`` into amount + currency.
+
+    The currency is returned only when it is unambiguous: an explicit
+    three-letter code in the text or a symbol unique to one currency. The
+    ambiguous ``$`` symbol yields ``None`` so the caller can resolve it from
+    better evidence (an explicit code or a confirmed requested currency).
+    """
     if not text:
         return None
     match = _NUMBER_RE.search(text)
@@ -63,10 +73,13 @@ def parse_price(text: str | None) -> tuple[Decimal, str] | None:
         amount = Decimal(match.group(0).replace(",", "").replace(" ", ""))
     except InvalidOperation:
         return None
-    for symbol, code in _CURRENCY_SYMBOLS.items():
+    for symbol, code in _UNAMBIGUOUS_SYMBOLS.items():
         if symbol in text:
             return amount, code
-    return None
+    code_match = _CODE_IN_TEXT_RE.search(text)
+    if code_match is not None:
+        return amount, code_match.group(1)
+    return amount, None
 
 
 def _price_text(value: Any) -> str | None:
@@ -94,17 +107,62 @@ def _clamp(value: Any, low: float, high: float) -> float | None:
     return max(low, min(float(value), high))
 
 
+def _price_currency(prop: dict[str, Any]) -> str | None:
+    """Return an explicit currency code attached to the hotel's price data.
+
+    When present it is authoritative and takes precedence over symbols. Checked
+    sources: the property itself and its ``total_rate`` / ``rate_per_night``
+    price objects.
+    """
+    code = normalize_currency_code(prop.get("currency"))
+    if code is not None:
+        return code
+    for key in ("total_rate", "rate_per_night"):
+        value = prop.get(key)
+        if isinstance(value, dict):
+            code = normalize_currency_code(value.get("currency"))
+            if code is not None:
+                return code
+    return None
+
+
+def _resolved_currency(
+    prop: dict[str, Any],
+    total: tuple[Decimal, str | None] | None,
+    nightly: tuple[Decimal, str | None] | None,
+    default_currency: str | None,
+) -> str | None:
+    """Resolve the hotel currency by the documented detection priority.
+
+    1. an explicit code in the price data; 2. the requested currency, passed as
+    ``default_currency`` only when the provider response confirmed it was
+    applied; 3. an unambiguous price symbol; 4. otherwise ``None``.
+    """
+    explicit = _price_currency(prop)
+    if explicit is not None:
+        return explicit
+    if default_currency is not None:
+        return default_currency
+    for price in (total, nightly):
+        if price is not None and price[1] is not None:
+            return price[1]
+    return None
+
+
 def hotel_from_property(
     prop: dict[str, Any],
     *,
     check_in_date: date,
     check_out_date: date,
+    default_currency: str | None = None,
 ) -> HotelOption | None:
     """Build a :class:`HotelOption` from a raw SerpApi property dict.
 
     Prices are parsed deterministically from ``rate_per_night`` / ``total_rate``
-    strings; the original currency is preserved and left ``None`` when the
-    source does not state one. Missing data is left unset rather than invented.
+    strings. The currency is resolved from the price data, a confirmed requested
+    currency (``default_currency``) or an unambiguous symbol, and left ``None``
+    when it cannot be established reliably. Missing data is left unset rather
+    than invented.
     """
     name = prop.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -116,11 +174,7 @@ def hotel_from_property(
 
     total = parse_price(_price_text(prop.get("total_rate")))
     nightly = parse_price(_price_text(prop.get("rate_per_night")))
-    currency = None
-    if total is not None:
-        currency = total[1]
-    elif nightly is not None:
-        currency = nightly[1]
+    currency = _resolved_currency(prop, total, nightly, default_currency)
 
     amenities = prop.get("amenities")
     link = prop.get("link")

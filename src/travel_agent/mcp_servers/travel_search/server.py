@@ -17,6 +17,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from travel_agent.hotels import hotel_from_property
 from travel_agent.integrations.serpapi import SerpApiClient, SerpApiError
+from travel_agent.schemas import normalize_currency_code
 
 # SerpApi reports an empty Google Flights result as an error; treat it as a
 # normal "no results" outcome rather than a fatal failure.
@@ -219,25 +220,32 @@ async def search_hotels(
     q: str,
     check_in_date: str,
     check_out_date: str,
+    currency: str | None = None,
 ) -> dict[str, Any]:
     """Search Google Hotels for a query and stay dates.
 
     ``q`` is a free-text search (for example ``"hotels in Paris"``) and dates
-    use ``YYYY-MM-DD``. Returns the raw SerpApi response plus a deterministic
-    ``hotels`` list parsed from it (prices, currency, rating, review count,
-    hotel class, coordinates and URLs).
+    use ``YYYY-MM-DD``. ``currency`` is the requested three-letter currency code;
+    when set it is forwarded to SerpApi so prices come back in that currency, and
+    the parsed ``hotels`` list always records the currency the provider actually
+    used (never assumed). Returns only a deterministic ``hotels`` list parsed
+    from the response (prices, currency, rating, review count, hotel class,
+    coordinates and URLs).
     """
     client = _client(ctx)
+    params: dict[str, Any] = {
+        "q": q,
+        "check_in_date": check_in_date,
+        "check_out_date": check_out_date,
+    }
+    if currency is not None:
+        params["currency"] = currency
     try:
-        data = await client.search_hotels(
-            q=q,
-            check_in_date=check_in_date,
-            check_out_date=check_out_date,
-        )
+        data = await client.search_hotels(**params)
     except SerpApiError as exc:
         raise RuntimeError(f"Hotel search failed: {exc}") from exc
 
-    return _with_normalized_hotels(data, check_in_date, check_out_date)
+    return _with_normalized_hotels(data, check_in_date, check_out_date, currency)
 
 
 def _malformed_hotels() -> dict[str, Any]:
@@ -248,8 +256,29 @@ def _malformed_hotels() -> dict[str, Any]:
     }
 
 
+def _confirmed_currency(data: dict[str, Any], requested: str | None) -> str | None:
+    """Return the requested currency only when the response confirms it.
+
+    SerpApi echoes the executed search parameters in ``search_parameters``. The
+    requested currency is trusted only when that echo matches it, so a currency
+    that was merely sent (but not applied) is never assumed.
+    """
+    requested_code = normalize_currency_code(requested)
+    if requested_code is None:
+        return None
+    params = data.get("search_parameters")
+    if isinstance(params, dict):
+        confirmed = normalize_currency_code(params.get("currency"))
+        if confirmed == requested_code:
+            return requested_code
+    return None
+
+
 def _with_normalized_hotels(
-    data: dict[str, Any], check_in_date: str, check_out_date: str
+    data: dict[str, Any],
+    check_in_date: str,
+    check_out_date: str,
+    currency: str | None = None,
 ) -> dict[str, Any]:
     """Return only the deterministic ``hotels`` list parsed from the response.
 
@@ -258,6 +287,10 @@ def _with_normalized_hotels(
     cannot be normalized (missing/non-list ``properties`` or unparsable dates)
     returns a malformed payload without a ``hotels`` key, so downstream
     classification distinguishes it from a valid empty result.
+
+    ``currency`` is the requested currency; it is used as the price currency only
+    when the response confirms it was applied, so prices are never relabelled on
+    the strength of the request alone.
     """
     if not isinstance(data, dict):
         return _malformed_hotels()
@@ -272,6 +305,7 @@ def _with_normalized_hotels(
     except ValueError:
         return _malformed_hotels()
 
+    default_currency = _confirmed_currency(data, currency)
     hotels = []
     for prop in properties:
         if not isinstance(prop, dict):
@@ -280,6 +314,7 @@ def _with_normalized_hotels(
             prop,
             check_in_date=check_in,
             check_out_date=check_out,
+            default_currency=default_currency,
         )
         if hotel is not None:
             hotels.append(hotel.model_dump(mode="json"))

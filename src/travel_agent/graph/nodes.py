@@ -1464,6 +1464,29 @@ def _estimate_total_cost(state: TravelState) -> Decimal | None:
     return min(option.price for option in flights) + min(hotel_totals)
 
 
+def _cost_unavailable_note(state: TravelState) -> str:
+    """Explain why no total trip cost could be computed."""
+    currency = state["request"].currency
+    flights = state.get("flight_options", [])
+    hotels = state.get("hotel_options", [])
+    if flights and hotels:
+        flight_currencies = {option.currency for option in flights}
+        hotel_currencies = {
+            hotel.currency for hotel in hotels if hotel.currency is not None
+        }
+        if flight_currencies != {currency} or hotel_currencies != {currency}:
+            return (
+                "Estimated total cost is unavailable because flight and hotel "
+                f"prices are not all in the requested currency ({currency}); no "
+                "currency conversion is available, so prices are shown in their "
+                "own currencies and never added together."
+            )
+    return (
+        "Estimated total cost is unavailable: it requires at least one flight "
+        "and one hotel priced in the requested currency."
+    )
+
+
 def _missing_data_notes(state: TravelState) -> list[str]:
     notes: list[str] = []
     if not state.get("flight_options"):
@@ -1690,10 +1713,7 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
     cost = _estimate_total_cost(state)
     notes = [*state.get("notes", []), *_missing_data_notes(state)]
     if cost is None:
-        notes.append(
-            "Estimated total cost is unavailable: it requires at least one "
-            "flight and one hotel priced in the requested currency."
-        )
+        notes.append(_cost_unavailable_note(state))
     plan = TravelPlan(
         request=request,
         flight_options=list(state.get("flight_options", [])),

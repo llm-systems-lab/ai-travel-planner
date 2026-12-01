@@ -78,7 +78,7 @@ SYSTEM_PROMPT = (
     "`departure_token`, and do not extract flight details yourself. Do not "
     "repeat an identical search after a valid no-results response.\n"
     "7. Search hotels with `travel-search_search_hotels` using the exact "
-    "destination and stay dates.\n"
+    "destination and stay dates and the trip's `currency`.\n"
     "8. Return flights, hotels and notes in the structured response.\n\n"
     "Rules:\n"
     "- You must actually call the research tools before returning the structured "
