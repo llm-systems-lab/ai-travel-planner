@@ -75,6 +75,57 @@ def _no_results() -> dict[str, Any]:
     }
 
 
+_FLIGHT_LEG_FIELDS = ("airline", "flight_number", "duration")
+_AIRPORT_FIELDS = ("id", "time")
+_FLIGHT_OPTION_FIELDS = ("total_duration", "price", "departure_token")
+
+
+def _prune_airport(value: Any) -> dict[str, Any]:
+    """Keep only the ``id`` and ``time`` of an airport object."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in _AIRPORT_FIELDS if key in value}
+
+
+def _prune_flight_leg(leg: Any) -> dict[str, Any]:
+    """Keep only the leg fields parsed by ``flights.py``."""
+    if not isinstance(leg, dict):
+        return {}
+    pruned: dict[str, Any] = {}
+    if "departure_airport" in leg:
+        pruned["departure_airport"] = _prune_airport(leg["departure_airport"])
+    if "arrival_airport" in leg:
+        pruned["arrival_airport"] = _prune_airport(leg["arrival_airport"])
+    for key in _FLIGHT_LEG_FIELDS:
+        if key in leg:
+            pruned[key] = leg[key]
+    return pruned
+
+
+def _prune_flight_option(option: Any) -> dict[str, Any]:
+    """Keep only the option fields parsed by ``flights.py``."""
+    if not isinstance(option, dict):
+        return {}
+    pruned: dict[str, Any] = {}
+    flights = option.get("flights")
+    if isinstance(flights, list):
+        pruned["flights"] = [_prune_flight_leg(leg) for leg in flights]
+    for key in _FLIGHT_OPTION_FIELDS:
+        if key in option:
+            pruned[key] = option[key]
+    return pruned
+
+
+def _prune_flight_response(response: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the flight options and fields consumed downstream."""
+    pruned: dict[str, Any] = {}
+    for key in ("best_flights", "other_flights"):
+        options = response.get(key)
+        if isinstance(options, list):
+            pruned[key] = [_prune_flight_option(option) for option in options]
+    return pruned
+
+
 @server.tool()
 async def search_flights(
     ctx: Context[SerpApiClient],
@@ -119,7 +170,9 @@ async def search_flights(
         raise RuntimeError(f"Flight search failed: {exc}") from exc
 
     if departure_token is not None:
-        # Explicit continuation request: return its raw response unchanged.
+        # Explicit continuation request: return its pruned response.
+        if isinstance(outbound, dict):
+            return _prune_flight_response(outbound)
         return outbound
 
     if not isinstance(outbound, dict):
@@ -129,15 +182,16 @@ async def search_flights(
             "message": "Flight search returned an unexpected response.",
         }
 
-    outbound["requested_currency"] = currency
+    pruned = _prune_flight_response(outbound)
+    pruned["requested_currency"] = currency
     if return_date is None:
-        outbound["return_status"] = "one_way"
-        return outbound
+        pruned["return_status"] = "one_way"
+        return pruned
 
     token = _first_departure_token(outbound)
     if token is None:
-        outbound["return_status"] = "missing_token"
-        return outbound
+        pruned["return_status"] = "missing_token"
+        return pruned
 
     continuation_params = dict(params)
     continuation_params["departure_token"] = token
@@ -145,18 +199,18 @@ async def search_flights(
         continuation = await client.search_flights(**continuation_params)
     except SerpApiError as exc:
         if NO_RESULTS_MARKER in str(exc).lower():
-            outbound["return_status"] = "empty"
+            pruned["return_status"] = "empty"
         else:
-            outbound["return_status"] = "failed"
-        return outbound
+            pruned["return_status"] = "failed"
+        return pruned
 
     return_option = _first_flight_option(continuation)
     if return_option is None:
-        outbound["return_status"] = "empty"
+        pruned["return_status"] = "empty"
     else:
-        outbound["return_option"] = return_option
-        outbound["return_status"] = "available"
-    return outbound
+        pruned["return_option"] = _prune_flight_option(return_option)
+        pruned["return_status"] = "available"
+    return pruned
 
 
 @server.tool()
@@ -186,19 +240,37 @@ async def search_hotels(
     return _with_normalized_hotels(data, check_in_date, check_out_date)
 
 
+def _malformed_hotels() -> dict[str, Any]:
+    """Signal a malformed hotel response (no ``hotels`` key)."""
+    return {
+        "status": "malformed",
+        "message": "Hotel search returned an unexpected response.",
+    }
+
+
 def _with_normalized_hotels(
     data: dict[str, Any], check_in_date: str, check_out_date: str
 ) -> dict[str, Any]:
-    """Attach a deterministic ``hotels`` list parsed from the raw response."""
+    """Return only the deterministic ``hotels`` list parsed from the response.
+
+    The raw SerpApi payload (properties, search metadata, brands, ads) is dropped:
+    downstream code reads only the normalized ``hotels`` list. A response that
+    cannot be normalized (missing/non-list ``properties`` or unparsable dates)
+    returns a malformed payload without a ``hotels`` key, so downstream
+    classification distinguishes it from a valid empty result.
+    """
+    if not isinstance(data, dict):
+        return _malformed_hotels()
+
     properties = data.get("properties")
     if not isinstance(properties, list):
-        return data
+        return _malformed_hotels()
 
     try:
         check_in = date.fromisoformat(check_in_date)
         check_out = date.fromisoformat(check_out_date)
     except ValueError:
-        return data
+        return _malformed_hotels()
 
     hotels = []
     for prop in properties:
@@ -212,7 +284,7 @@ def _with_normalized_hotels(
         if hotel is not None:
             hotels.append(hotel.model_dump(mode="json"))
 
-    return {**data, "hotels": hotels}
+    return {"hotels": hotels}
 
 
 def main() -> None:

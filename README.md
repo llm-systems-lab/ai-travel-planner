@@ -150,7 +150,7 @@ source of truth):
 | `LANGSMITH_TRACING` | No | Enables LangSmith tracing (`true`/`false`) |
 | `LANGSMITH_API_KEY` | No | LangSmith API key (if tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project name (if tracing) |
-| `LANGSMITH_RUN_TYPE` | No | Classifies the LangSmith run as `prod`, `smoke` or `pytest`. Set to `prod` on Render; the smoke scripts set `smoke` and the test suite sets `pytest`. Unset locally attaches no `run_type`; invalid values raise an error. |
+| `TRACING_RUN_TYPE` | No | Classifies the LangSmith run as `prod`, `smoke` or `pytest` (written only as the `run_type` metadata attribute). Set to `prod` on Render; the smoke scripts force `smoke` and the test suite forces `pytest`. Unset locally attaches nothing; invalid values raise an error. Deliberately not prefixed with `LANGSMITH_` so the SDK does not also echo it into metadata. |
 
 Never commit your real `.env` file or any secrets.
 

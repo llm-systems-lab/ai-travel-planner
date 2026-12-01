@@ -1,13 +1,15 @@
 import asyncio
 import json
+import os
 from datetime import date
 
 from travel_agent.agents.transport import create_transport_agent
 from travel_agent.schemas import TravelRequest
-from travel_agent.tracing import run_config
+from travel_agent.tracing import RUN_TYPE_ENV, run_config
 
 
 async def main() -> None:
+    os.environ[RUN_TYPE_ENV] = "smoke"
     request = TravelRequest(
         origin="Warsaw, Poland",
         destination="London, United Kingdom",
@@ -40,7 +42,7 @@ async def main() -> None:
     print("Request: Warsaw → London, December 15-18, 2026")
 
     result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": prompt}]}, run_config("smoke")
+        {"messages": [{"role": "user", "content": prompt}]}, run_config()
     )
 
     print("\n--- Agent response ---")

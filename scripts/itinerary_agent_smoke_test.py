@@ -1,10 +1,12 @@
 import asyncio
+import os
 
 from travel_agent.agents.itinerary import create_itinerary_agent
-from travel_agent.tracing import run_config
+from travel_agent.tracing import RUN_TYPE_ENV, run_config
 
 
 async def main() -> None:
+    os.environ[RUN_TYPE_ENV] = "smoke"
     agent = await create_itinerary_agent()
 
     prompt = """
@@ -52,7 +54,7 @@ async def main() -> None:
     print("Dates: December 15-17, 2026")
 
     result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": prompt}]}, run_config("smoke")
+        {"messages": [{"role": "user", "content": prompt}]}, run_config()
     )
 
     print("\n--- Agent trace ---")

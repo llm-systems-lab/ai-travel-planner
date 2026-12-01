@@ -8,6 +8,10 @@ from typing import Any
 
 from travel_agent.hotels import (
     MAX_HOTELS,
+    STATUS_AVAILABLE,
+    STATUS_FAILED,
+    STATUS_NO_RESULTS,
+    extract_hotels,
     hotel_from_property,
     hotels_from_tool_messages,
     parse_price,
@@ -378,3 +382,39 @@ def test_hotels_from_tool_messages_reads_content_blocks() -> None:
     hotels = hotels_from_tool_messages([message])
 
     assert [hotel.name for hotel in hotels] == ["Central Hotel"]
+
+
+def _extract_hotels_message(payload: Any) -> Any:
+    return SimpleNamespace(
+        content=json.dumps(payload), name="travel-search_search_hotels"
+    )
+
+
+def test_extract_hotels_malformed_is_failed() -> None:
+    extraction = extract_hotels(
+        [_extract_hotels_message({"status": "malformed", "message": "bad"})]
+    )
+
+    assert extraction.status == STATUS_FAILED
+    assert extraction.hotels == []
+
+
+def test_extract_hotels_empty_is_no_results() -> None:
+    extraction = extract_hotels([_extract_hotels_message({"hotels": []})])
+
+    assert extraction.status == STATUS_NO_RESULTS
+
+
+def test_extract_hotels_present_is_available() -> None:
+    record = {
+        "name": "Central Hotel",
+        "currency": "PLN",
+        "check_in_date": "2026-12-15",
+        "check_out_date": "2026-12-17",
+        "price_total": "800",
+    }
+
+    extraction = extract_hotels([_extract_hotels_message({"hotels": [record]})])
+
+    assert extraction.status == STATUS_AVAILABLE
+    assert [hotel.name for hotel in extraction.hotels] == ["Central Hotel"]

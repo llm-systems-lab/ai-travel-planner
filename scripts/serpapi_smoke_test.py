@@ -13,17 +13,23 @@ async def main() -> None:
     async with SerpApiClient() as client:
         result = await client.search_flights(
             departure_id="WAW",
-            arrival_id="LHR",
+            arrival_id="BQH,LYX,LCY,STN,SEN,CBG,ORM",
             outbound_date="2026-12-15",
-            type=2,
+            return_date="2026-12-18",
+            type=1,
             adults=1,
-            currency="PLN",
+            currency="EUR",
         )
 
+        print("Response keys:", list(result.keys()))
+        print("Search metadata:", result.get("search_metadata"))
+        print("Search parameters:", result.get("search_parameters"))
+
         flights = result.get("best_flights", [])
-        print(f"Found {len(flights)} flight option(s).")
+        print(f"Found {len(flights)} best flight option(s).")
+
         if flights:
-            print(f"First option price: {flights[0].get('price')}")
+            print("First option:", flights[0])
 
 
 if __name__ == "__main__":

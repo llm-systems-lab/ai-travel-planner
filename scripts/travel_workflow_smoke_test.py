@@ -1,11 +1,12 @@
 import asyncio
+import os
 import traceback
 from datetime import date
 from typing import Any
 
 from travel_agent.graph.builder import build_graph
 from travel_agent.schemas import TravelRequest
-from travel_agent.tracing import run_config
+from travel_agent.tracing import RUN_TYPE_ENV, run_config
 
 
 def print_section(title: str) -> None:
@@ -55,6 +56,7 @@ def print_workflow_result(result: dict[str, Any]) -> None:
 
 async def main() -> None:
     print_section("SMOKE RUNNER STARTED")
+    os.environ[RUN_TYPE_ENV] = "smoke"
 
     request = TravelRequest(
         origin="Warsaw, Poland",
@@ -99,7 +101,7 @@ async def main() -> None:
     print_section("GRAPH INVOCATION STARTED")
 
     try:
-        result = await graph.ainvoke(initial_state, run_config("smoke"))
+        result = await graph.ainvoke(initial_state, run_config())
     except Exception as exc:
         print_section("GRAPH INVOCATION FAILED")
         print(f"Exception type: {type(exc).__name__}")

@@ -173,6 +173,70 @@ def weather_tool_messages() -> list[Any]:
     ]
 
 
+def transport_tool_messages() -> list[Any]:
+    """Flight + hotel tool results used by the shared transport fake."""
+    flight_payload = {
+        "best_flights": [
+            {
+                "flights": [
+                    {
+                        "departure_airport": {"id": "WAW", "time": "2026-12-15 08:00"},
+                        "arrival_airport": {"id": "LHR", "time": "2026-12-15 11:00"},
+                        "airline": "LOT",
+                        "flight_number": "LO 1",
+                        "duration": 180,
+                    }
+                ],
+                "total_duration": 180,
+                "price": 500,
+            }
+        ],
+        "other_flights": [],
+        "return_status": "one_way",
+        "requested_currency": "PLN",
+    }
+    hotel_payload = {
+        "hotels": [
+            {
+                "name": "Central Hotel",
+                "currency": "PLN",
+                "check_in_date": "2026-12-15",
+                "check_out_date": "2026-12-17",
+                "price_total": "800",
+            }
+        ]
+    }
+    return [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "travel-search_search_flights",
+                    "args": {},
+                    "id": "f1",
+                    "type": "tool_call",
+                },
+                {
+                    "name": "travel-search_search_hotels",
+                    "args": {},
+                    "id": "h1",
+                    "type": "tool_call",
+                },
+            ],
+        ),
+        ToolMessage(
+            content=[{"type": "text", "text": json.dumps(flight_payload)}],
+            tool_call_id="f1",
+            name="travel-search_search_flights",
+        ),
+        ToolMessage(
+            content=[{"type": "text", "text": json.dumps(hotel_payload)}],
+            tool_call_id="h1",
+            name="travel-search_search_hotels",
+        ),
+    ]
+
+
 def install_agents(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -209,7 +273,14 @@ def install_agents(
     monkeypatch.setattr(
         nodes,
         "create_transport_agent",
-        factory("transport", transport, transport_response(), on_transport, None),
+        factory(
+            "transport",
+            transport,
+            transport_response(),
+            on_transport,
+            None,
+            messages=transport_tool_messages(),
+        ),
     )
     monkeypatch.setattr(
         nodes,

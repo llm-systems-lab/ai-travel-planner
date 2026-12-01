@@ -8,10 +8,14 @@ The agent reuses the existing Travel Search MCP Server (``search_flights`` and
 
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import ModelRequest
 from langchain.mcp import MCPAdapter
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
@@ -25,6 +29,11 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = project_root()
 
 FLIGHT_TOOL_NAME = "travel-search_search_flights"
+HOTEL_TOOL_NAME = "travel-search_search_hotels"
+
+# Both search tools must actually run before the agent may return a structured
+# response; geocoding and airport discovery alone are not sufficient.
+_RESEARCH_TOOL_NAMES = (FLIGHT_TOOL_NAME, HOTEL_TOOL_NAME)
 
 # The adapter exposes a multi-server MCPConfig as one FastMCP client group, so
 # tool names are prefixed with the server name (``<server>_<tool>``).
@@ -72,6 +81,10 @@ SYSTEM_PROMPT = (
     "destination and stay dates.\n"
     "8. Return flights, hotels and notes in the structured response.\n\n"
     "Rules:\n"
+    "- You must actually call the research tools before returning the structured "
+    "response: `travel-discovery_geocode`, `travel-discovery_search_airports`, "
+    "`travel-search_search_flights` and `travel-search_search_hotels`. Never "
+    "return flight or hotel options that did not come from a tool call.\n"
     "- Respect the passenger count and children's ages when the tool supports "
     "them, and the requested currency and hotel preferences where supported.\n"
     "- If airport discovery fails for one or both cities, record a clear note, "
@@ -189,6 +202,46 @@ def _with_flight_logging(tool: BaseTool) -> BaseTool:
     return tool.model_copy(update={"coroutine": logged})
 
 
+def _research_tools_completed(request: ModelRequest[Any]) -> bool:
+    """Return True once both required search tools have produced a ToolMessage."""
+    called = {
+        getattr(message, "name", None)
+        for message in request.messages
+        if isinstance(message, ToolMessage)
+    }
+    return all(name in called for name in _RESEARCH_TOOL_NAMES)
+
+
+class RequireResearchToolsMiddleware(AgentMiddleware):
+    """Force tool calling until both research search tools have been used.
+
+    While either ``travel-search_search_flights`` or
+    ``travel-search_search_hotels`` has not produced a ``ToolMessage``, the model
+    request is sent with structured output disabled and ``tool_choice="any"`` so
+    the model must call a tool instead of returning a structured response. Once
+    both have run, the request is passed through unchanged, restoring the
+    provider structured-output strategy (``TransportResponse``).
+    """
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Any],
+    ) -> Any:
+        if _research_tools_completed(request):
+            return handler(request)
+        return handler(request.override(response_format=None, tool_choice="any"))
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[Any]],
+    ) -> Any:
+        if _research_tools_completed(request):
+            return await handler(request)
+        return await handler(request.override(response_format=None, tool_choice="any"))
+
+
 async def create_transport_agent() -> Any:
     """Create the Transport Agent with the Travel Search MCP tools loaded.
 
@@ -207,6 +260,7 @@ async def create_transport_agent() -> Any:
             model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
+            middleware=[RequireResearchToolsMiddleware()],
             response_format=TransportResponse,
         )
 

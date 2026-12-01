@@ -28,7 +28,12 @@ from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_ag
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
 from travel_agent.flights import STATUS_NOT_CALLED as FLIGHTS_NOT_CALLED
 from travel_agent.flights import extract_flights
-from travel_agent.hotels import hotels_from_tool_messages
+from travel_agent.hotels import (
+    STATUS_NOT_CALLED as HOTELS_NOT_CALLED,
+)
+from travel_agent.hotels import (
+    extract_hotels,
+)
 from travel_agent.hotels import rank_hotels as _rank_hotels
 from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, RESTAURANT_CATEGORIES
 from travel_agent.itinerary import (
@@ -783,25 +788,41 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
             "notes": ["Flight and hotel research produced no usable data."],
         }
 
-    # Prefer the deterministic hotel records parsed by the MCP server; fall
-    # back to the agent's structured output only when none are available.
-    deterministic_hotels = hotels_from_tool_messages(result.get("messages", []))
+    messages = result.get("messages", [])
 
-    # Flights are parsed deterministically from the provider payloads (including
-    # the round-trip continuation result). Only fall back to the agent's
-    # structured output when the flight tool was never called.
+    # Flights and hotels are parsed deterministically from the provider payloads;
+    # model-authored options are never used when the corresponding search tool
+    # was not actually called.
     flight_extraction = extract_flights(
-        result.get("messages", []), fallback_currency=str(request.currency)
+        messages, fallback_currency=str(request.currency)
     )
+    hotel_extraction = extract_hotels(messages)
+
+    notes = list(response.notes)
+    notes.extend(flight_extraction.notes)
+
     if flight_extraction.status == FLIGHTS_NOT_CALLED:
-        flight_options = list(response.flight_options)
+        flight_options: list[FlightOption] = []
+        notes.append(
+            "Flight search was not performed by the Transport Agent; no flight "
+            "options are included."
+        )
     else:
         flight_options = flight_extraction.flights
 
+    if hotel_extraction.status == HOTELS_NOT_CALLED:
+        hotel_options: list[HotelOption] = []
+        notes.append(
+            "Hotel search was not performed by the Transport Agent; no hotel "
+            "options are included."
+        )
+    else:
+        hotel_options = hotel_extraction.hotels
+
     return {
         "flight_options": flight_options,
-        "hotel_options": deterministic_hotels or response.hotel_options,
-        "notes": [*response.notes, *flight_extraction.notes],
+        "hotel_options": hotel_options,
+        "notes": notes,
     }
 
 

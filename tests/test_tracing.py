@@ -18,8 +18,25 @@ def test_run_config_explicit_types() -> None:
     for run_type in ("prod", "smoke", "pytest"):
         config = run_config(run_type)
 
-        assert config["metadata"]["run_type"] == run_type
+        assert config["metadata"] == {"run_type": run_type}
         assert config["tags"] == [f"run_type:{run_type}"]
+        # The environment variable name is never used as a metadata key.
+        assert RUN_TYPE_ENV not in config["metadata"]
+
+
+def test_run_type_env_var_is_not_sdk_captured() -> None:
+    # The LangSmith SDK copies LANGSMITH_*/LANGCHAIN_* env vars into run
+    # metadata; the classification variable must avoid that prefix.
+    assert not RUN_TYPE_ENV.startswith(("LANGSMITH_", "LANGCHAIN_"))
+
+
+def test_metadata_only_contains_run_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    for run_type in ("prod", "smoke", "pytest"):
+        monkeypatch.setenv(RUN_TYPE_ENV, run_type)
+        metadata = run_config()["metadata"]
+
+        assert set(metadata) == {"run_type"}
+        assert metadata["run_type"] == run_type
 
 
 def test_run_config_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None:

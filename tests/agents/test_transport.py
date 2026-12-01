@@ -3,12 +3,15 @@
 from typing import Any
 
 import pytest
+from langchain.agents.middleware.types import ModelRequest
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from travel_agent.agents import transport
 from travel_agent.agents.transport import (
     EXPECTED_TOOL_NAMES,
     SYSTEM_PROMPT,
+    RequireResearchToolsMiddleware,
     TransportResponse,
     build_gemini_model,
     build_mcp_config,
@@ -152,11 +155,13 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
         *,
         system_prompt: Any = None,
         response_format: Any = None,
+        middleware: Any = None,
     ) -> Any:
         captured["model"] = model
         captured["tools"] = tools
         captured["system_prompt"] = system_prompt
         captured["response_format"] = response_format
+        captured["middleware"] = middleware
         captured["created_inside_context"] = bool(
             captured.get("entered") and not captured.get("exited")
         )
@@ -177,6 +182,8 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
     ]
     assert captured["system_prompt"] == SYSTEM_PROMPT
     assert captured["response_format"] is TransportResponse
+    assert len(captured["middleware"]) == 1
+    assert isinstance(captured["middleware"][0], RequireResearchToolsMiddleware)
     assert captured["created_inside_context"] is True
     assert captured["exited"] is True
     assert captured["target"]["mcpServers"]["travel-search"]["command"] == "uv"
@@ -292,3 +299,118 @@ def test_system_prompt_delegates_return_retrieval_to_tool() -> None:
 def test_system_prompt_does_not_ask_for_continuation_calls() -> None:
     lowered = SYSTEM_PROMPT.lower()
     assert "make continuation requests" in lowered
+
+
+def _model_request(
+    messages: list[Any], response_format: Any = None
+) -> ModelRequest[Any]:
+    return ModelRequest(
+        model=None, messages=messages, response_format=response_format, tool_choice=None
+    )
+
+
+def _tool(name: str, call_id: str) -> ToolMessage:
+    return ToolMessage(content="[]", tool_call_id=call_id, name=name)
+
+
+def _recording_handler() -> tuple[list[ModelRequest[Any]], Any]:
+    seen: list[ModelRequest[Any]] = []
+
+    def handler(request: ModelRequest[Any]) -> str:
+        seen.append(request)
+        return "result"
+
+    return seen, handler
+
+
+def test_first_invocation_forces_tool_call_and_disables_structured_output() -> None:
+    seen, handler = _recording_handler()
+    request = _model_request([HumanMessage(content="research")])
+
+    assert (
+        RequireResearchToolsMiddleware().wrap_model_call(request, handler) == "result"
+    )
+    assert seen[0].tool_choice == "any"
+    assert seen[0].response_format is None
+
+
+def test_geocode_and_airport_results_do_not_release() -> None:
+    seen, handler = _recording_handler()
+    request = _model_request(
+        [
+            HumanMessage(content="research"),
+            _tool("travel-discovery_geocode", "g1"),
+            _tool("travel-discovery_search_airports", "g2"),
+        ]
+    )
+
+    RequireResearchToolsMiddleware().wrap_model_call(request, handler)
+
+    assert seen[0].tool_choice == "any"
+    assert seen[0].response_format is None
+
+
+def test_flight_result_alone_does_not_release() -> None:
+    seen, handler = _recording_handler()
+    request = _model_request(
+        [HumanMessage(content="research"), _tool(transport.FLIGHT_TOOL_NAME, "f1")]
+    )
+
+    RequireResearchToolsMiddleware().wrap_model_call(request, handler)
+
+    assert seen[0].tool_choice == "any"
+
+
+def test_hotel_result_alone_does_not_release() -> None:
+    seen, handler = _recording_handler()
+    request = _model_request(
+        [HumanMessage(content="research"), _tool(transport.HOTEL_TOOL_NAME, "h1")]
+    )
+
+    RequireResearchToolsMiddleware().wrap_model_call(request, handler)
+
+    assert seen[0].tool_choice == "any"
+
+
+def test_both_results_restore_original_request() -> None:
+    sentinel = object()
+    seen, handler = _recording_handler()
+    request = _model_request(
+        [
+            HumanMessage(content="research"),
+            _tool(transport.FLIGHT_TOOL_NAME, "f1"),
+            _tool(transport.HOTEL_TOOL_NAME, "h1"),
+        ],
+        response_format=sentinel,
+    )
+
+    RequireResearchToolsMiddleware().wrap_model_call(request, handler)
+
+    assert seen[0] is request
+    assert seen[0].response_format is sentinel
+    assert seen[0].tool_choice is None
+
+
+@pytest.mark.asyncio
+async def test_async_middleware_forces_then_releases() -> None:
+    seen: list[ModelRequest[Any]] = []
+
+    async def handler(request: ModelRequest[Any]) -> str:
+        seen.append(request)
+        return "result"
+
+    middleware = RequireResearchToolsMiddleware()
+    initial = _model_request([HumanMessage(content="research")])
+    assert await middleware.awrap_model_call(initial, handler) == "result"
+    assert seen[-1].tool_choice == "any"
+    assert seen[-1].response_format is None
+
+    complete = _model_request(
+        [
+            HumanMessage(content="research"),
+            _tool(transport.FLIGHT_TOOL_NAME, "f1"),
+            _tool(transport.HOTEL_TOOL_NAME, "h1"),
+        ]
+    )
+    await middleware.awrap_model_call(complete, handler)
+    assert seen[-1] is complete

@@ -6,6 +6,7 @@ Hotels; no LLM and no extra API calls.
 
 import math
 import re
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -16,6 +17,13 @@ from travel_agent.places import tool_message_payload
 from travel_agent.schemas import HotelOption, Place, TravelRequest
 
 MAX_HOTELS = 5
+
+HOTEL_TOOL_NAMES = ("search_hotels", "travel-search_search_hotels")
+
+STATUS_NOT_CALLED = "not_called"
+STATUS_FAILED = "failed"
+STATUS_NO_RESULTS = "no_results"
+STATUS_AVAILABLE = "available"
 
 # Scoring weights (documented; each factor is normalised to 0..1).
 _PRICE_WEIGHT = 2.0  # nightly price, min-max normalised within a currency
@@ -290,29 +298,84 @@ def rank_hotels(
     return ranked[:limit]
 
 
-def hotels_from_tool_messages(messages: list[Any]) -> list[HotelOption]:
-    """Map the deterministic ``hotels`` list from MCP tool messages.
+@dataclass(frozen=True)
+class HotelExtraction:
+    """Deterministically parsed hotels plus how the hotel search went."""
 
-    The Travel Search MCP server returns a parsed ``hotels`` list alongside the
-    raw response; this maps those records straight into :class:`HotelOption`
-    without relying on the LLM to extract prices, currencies, ratings,
-    coordinates, hotel class or URLs. Returns ``[]`` when no such list exists.
+    hotels: list[HotelOption]
+    status: str
+
+
+def _tool_call_index(messages: list[Any]) -> dict[str, str]:
+    """Map ``tool_call_id`` to the tool name from assistant messages."""
+    index: dict[str, str] = {}
+    for message in messages:
+        for call in getattr(message, "tool_calls", None) or []:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id")
+            name = call.get("name")
+            if isinstance(call_id, str) and isinstance(name, str):
+                index[call_id] = name
+    return index
+
+
+def extract_hotels(messages: list[Any]) -> HotelExtraction:
+    """Parse hotels from the agent's tool messages and report the search status.
+
+    Distinguishes a missing call (``not_called``), a tool failure (``failed``), a
+    valid but empty result (``no_results``) and parsed hotels (``available``).
     """
-    for message in reversed(messages):
+    index = _tool_call_index(messages)
+    saw_message = False
+    saw_payload = False
+    hotels: list[HotelOption] = []
+
+    for message in messages:
+        tool_name = getattr(message, "name", None)
+        tool_call_id = getattr(message, "tool_call_id", None)
+        if isinstance(tool_call_id, str) and tool_call_id in index:
+            tool_name = index[tool_call_id]
+        is_hotel_tool = tool_name in HOTEL_TOOL_NAMES
+
+        if is_hotel_tool:
+            saw_message = True
+            if getattr(message, "status", None) == "error":
+                saw_payload = True
+                continue
+
         data = tool_message_payload(message)
         if not isinstance(data, dict):
+            if is_hotel_tool:
+                saw_payload = True
             continue
         records = data.get("hotels")
         if not isinstance(records, list):
             continue
-        hotels: list[HotelOption] = []
+
+        saw_payload = True
+        parsed: list[HotelOption] = []
         for record in records:
             if not isinstance(record, dict):
                 continue
             try:
-                hotels.append(HotelOption.model_validate(record))
+                parsed.append(HotelOption.model_validate(record))
             except ValidationError:
                 continue
-        if hotels:
-            return hotels
-    return []
+        hotels = parsed
+
+    if hotels:
+        status = STATUS_AVAILABLE
+    elif saw_payload:
+        status = STATUS_NO_RESULTS
+    elif saw_message or any(name in HOTEL_TOOL_NAMES for name in index.values()):
+        status = STATUS_FAILED
+    else:
+        status = STATUS_NOT_CALLED
+
+    return HotelExtraction(hotels=hotels, status=status)
+
+
+def hotels_from_tool_messages(messages: list[Any]) -> list[HotelOption]:
+    """Return only the parsed hotels (see :func:`extract_hotels`)."""
+    return extract_hotels(messages).hotels

@@ -73,3 +73,42 @@ async def test_get_weather_forecast_error_is_wrapped() -> None:
 
     with pytest.raises(RuntimeError, match="Weather forecast request failed"):
         await get_weather_forecast(ctx=ctx, latitude=52.52, longitude=13.41)
+
+
+@pytest.mark.asyncio
+async def test_get_weather_forecast_prunes_metadata() -> None:
+    client = AsyncMock()
+    client.get_forecast.return_value = {
+        "latitude": 52.52,
+        "longitude": 13.41,
+        "generationtime_ms": 0.5,
+        "utc_offset_seconds": 3600,
+        "timezone": "Europe/Berlin",
+        "timezone_abbreviation": "CET",
+        "elevation": 34.0,
+        "daily_units": {"time": "iso8601", "temperature_2m_max": "°C"},
+        "daily": {
+            "time": ["2026-12-15"],
+            "weather_code": [1],
+            "temperature_2m_max": [9.0],
+            "temperature_2m_min": [3.0],
+            "precipitation_probability_max": [20],
+            "precipitation_sum": [0.0],
+            "wind_speed_10m_max": [15.0],
+            "sunrise": ["2026-12-15T08:00"],
+        },
+    }
+    ctx = _context(client)
+
+    result = await get_weather_forecast(ctx=ctx, latitude=52.52, longitude=13.41)
+
+    assert set(result) == {"latitude", "longitude", "timezone", "daily"}
+    assert set(result["daily"]) == {
+        "time",
+        "weather_code",
+        "temperature_2m_max",
+        "temperature_2m_min",
+        "precipitation_probability_max",
+        "precipitation_sum",
+        "wind_speed_10m_max",
+    }

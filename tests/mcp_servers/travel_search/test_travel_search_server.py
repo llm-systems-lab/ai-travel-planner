@@ -1,11 +1,14 @@
 """Tests for the Travel Search MCP server."""
 
+import json
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from langchain_core.messages import ToolMessage
 from mcp.server.mcpserver import Context
 
+from travel_agent.hotels import STATUS_FAILED, STATUS_NO_RESULTS, extract_hotels
 from travel_agent.integrations.serpapi import SerpApiError
 from travel_agent.mcp_servers.travel_search.server import (
     search_flights,
@@ -128,7 +131,7 @@ async def test_search_hotels_calls_client() -> None:
         ctx=ctx,
     )
 
-    assert result == {"properties": [], "hotels": []}
+    assert result == {"hotels": []}
     client.search_hotels.assert_awaited_once_with(
         q="hotels in Paris",
         check_in_date="2026-12-15",
@@ -385,7 +388,7 @@ async def test_search_flights_one_way_makes_single_call() -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_flights_explicit_token_returns_raw_response() -> None:
+async def test_search_flights_explicit_token_returns_pruned_response() -> None:
     client = AsyncMock()
     continuation = {"best_flights": [_return_option()], "other_flights": []}
     client.search_flights.return_value = continuation
@@ -400,7 +403,10 @@ async def test_search_flights_explicit_token_returns_raw_response() -> None:
         ctx=ctx,
     )
 
-    assert result == continuation
+    option = result["best_flights"][0]
+    assert option["flights"][0]["airline"] == "LOT"
+    assert option["price"] == 500
+    assert "booking_token" not in option
     assert "return_status" not in result
 
 
@@ -419,3 +425,173 @@ async def test_search_flights_malformed_initial_response() -> None:
     )
 
     assert result["status"] == "malformed"
+
+
+@pytest.mark.asyncio
+async def test_search_flights_prunes_unused_provider_fields() -> None:
+    raw = {
+        "best_flights": [
+            {
+                "flights": [
+                    {
+                        "departure_airport": {
+                            "id": "WAW",
+                            "name": "Warsaw",
+                            "time": "2026-12-15 08:00",
+                        },
+                        "arrival_airport": {
+                            "id": "LHR",
+                            "name": "London",
+                            "time": "2026-12-15 11:00",
+                        },
+                        "airline": "LOT",
+                        "airline_logo": "https://logo",
+                        "flight_number": "LO 123",
+                        "duration": 180,
+                        "extensions": ["x"],
+                        "travel_class": "Economy",
+                    }
+                ],
+                "total_duration": 180,
+                "price": 500,
+                "departure_token": "tok-1",
+                "carbon_emissions": {"this_flight": 1},
+                "booking_token": "book",
+            }
+        ],
+        "other_flights": [],
+        "search_metadata": {"id": "s"},
+        "price_insights": {"lowest_price": 1},
+    }
+    client = AsyncMock()
+    client.search_flights.return_value = raw
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW", arrival_id="LHR", outbound_date="2026-12-15", ctx=ctx
+    )
+
+    assert set(result) == {
+        "best_flights",
+        "other_flights",
+        "return_status",
+        "requested_currency",
+    }
+    option = result["best_flights"][0]
+    assert set(option) == {"flights", "total_duration", "price", "departure_token"}
+    leg = option["flights"][0]
+    assert set(leg) == {
+        "departure_airport",
+        "arrival_airport",
+        "airline",
+        "flight_number",
+        "duration",
+    }
+    assert leg["departure_airport"] == {"id": "WAW", "time": "2026-12-15 08:00"}
+    assert "search_metadata" not in result
+    assert "carbon_emissions" not in option
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_returns_only_hotels() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "properties": [
+            {
+                "name": "Central Hotel",
+                "total_rate": "$800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+            }
+        ],
+        "search_metadata": {"id": "s"},
+        "brands": [{"name": "x"}],
+        "ads": [],
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        ctx=ctx,
+    )
+
+    assert set(result) == {"hotels"}
+    assert result["hotels"][0]["name"] == "Central Hotel"
+
+
+def _hotel_tool_message(payload: Any) -> ToolMessage:
+    return ToolMessage(
+        content=json.dumps(payload),
+        tool_call_id="h1",
+        name="travel-search_search_hotels",
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_missing_properties_is_malformed() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {"search_metadata": {"id": "s"}}
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        ctx=ctx,
+    )
+
+    assert result["status"] == "malformed"
+    assert "hotels" not in result
+    assert extract_hotels([_hotel_tool_message(result)]).status == STATUS_FAILED
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_non_list_properties_is_malformed() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {"properties": {"not": "a list"}}
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        ctx=ctx,
+    )
+
+    assert result["status"] == "malformed"
+    assert extract_hotels([_hotel_tool_message(result)]).status == STATUS_FAILED
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_invalid_dates_is_malformed() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {"properties": []}
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="not-a-date",
+        check_out_date="also-not",
+        ctx=ctx,
+    )
+
+    assert result["status"] == "malformed"
+    assert "hotels" not in result
+
+
+@pytest.mark.asyncio
+async def test_search_hotels_empty_result_is_no_results() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {"properties": []}
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        ctx=ctx,
+    )
+
+    assert result == {"hotels": []}
+    assert extract_hotels([_hotel_tool_message(result)]).status == STATUS_NO_RESULTS

@@ -31,6 +31,31 @@ def _client(ctx: Context[OpenMeteoClient]) -> OpenMeteoClient:
     return ctx.request_context.lifespan_context
 
 
+_FORECAST_FIELDS = ("latitude", "longitude", "timezone")
+_DAILY_FIELDS = (
+    "time",
+    "weather_code",
+    "temperature_2m_max",
+    "temperature_2m_min",
+    "precipitation_probability_max",
+    "precipitation_sum",
+    "wind_speed_10m_max",
+)
+
+
+def _prune_forecast(response: Any) -> Any:
+    """Keep only the forecast fields consumed by ``weather.py``."""
+    if not isinstance(response, dict):
+        return response
+    pruned: dict[str, Any] = {
+        key: response[key] for key in _FORECAST_FIELDS if key in response
+    }
+    daily = response.get("daily")
+    if isinstance(daily, dict):
+        pruned["daily"] = {key: daily[key] for key in _DAILY_FIELDS if key in daily}
+    return pruned
+
+
 @server.tool()
 async def get_weather_forecast(
     ctx: Context[OpenMeteoClient],
@@ -41,14 +66,15 @@ async def get_weather_forecast(
     """Retrieve a daily weather forecast for the given coordinates.
 
     ``forecast_days`` is the number of forecast days (Open-Meteo supports
-    1-16). Returns the raw Open-Meteo response, including daily weather
-    information such as weather code, temperatures, precipitation and wind.
+    1-16). Returns the daily weather information consumed downstream (weather
+    code, temperatures, precipitation and wind), the coordinates and timezone.
     """
     client = _client(ctx)
     try:
-        return await client.get_forecast(latitude, longitude, forecast_days)
+        response = await client.get_forecast(latitude, longitude, forecast_days)
     except OpenMeteoError as exc:
         raise RuntimeError(f"Weather forecast request failed: {exc}") from exc
+    return _prune_forecast(response)
 
 
 def main() -> None:

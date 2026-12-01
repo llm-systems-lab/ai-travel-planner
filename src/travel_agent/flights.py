@@ -276,9 +276,9 @@ def extract_flights(messages: list[Any], fallback_currency: str) -> FlightExtrac
         continuation_index = (
             _continuation_index(options) if isinstance(top_level_return, dict) else None
         )
-        for index, option in enumerate(options):
+        for position, option in enumerate(options):
             candidate = option
-            if index == continuation_index and isinstance(option, dict):
+            if position == continuation_index and isinstance(option, dict):
                 candidate = {**option, "return_option": top_level_return}
             flight = _build_option(candidate, currency)
             if flight is None:
