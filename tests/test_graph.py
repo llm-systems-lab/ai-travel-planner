@@ -3428,7 +3428,7 @@ async def test_weather_unavailable_still_plans_and_notifies(
 
     assert result["weather"] is None
     assert result["final_plan"] is not None
-    assert result["status"] in {"completed", "planning"}
+    assert result["status"] == "completed"
     assert any(
         "Weather forecast is not available yet" in note for note in result["notes"]
     )
@@ -3468,3 +3468,195 @@ async def test_destination_weather_failure_note(
 
     assert result["weather"] is None
     assert any("could not be retrieved" in note for note in result["notes"])
+
+
+def _flight_option(**overrides: Any) -> FlightOption:
+    base: dict[str, Any] = {
+        "airline": "LOT",
+        "flight_number": "LO123",
+        "departure_airport": "WAW",
+        "arrival_airport": "LHR",
+        "departure_at": datetime(2026, 12, 15, 8, 0),
+        "arrival_at": datetime(2026, 12, 15, 11, 0),
+        "duration_minutes": 180,
+        "stops": 0,
+        "price": Decimal("500"),
+        "currency": "PLN",
+    }
+    base.update(overrides)
+    return FlightOption(**base)
+
+
+def test_format_plan_labels_outbound_and_return() -> None:
+    option = _flight_option(
+        return_airline="LOT",
+        return_flight_number="LO124",
+        return_departure_airport="LHR",
+        return_arrival_airport="WAW",
+        return_departure_at=datetime(2026, 12, 17, 17, 0),
+        return_arrival_at=datetime(2026, 12, 17, 20, 0),
+        return_duration_minutes=180,
+        return_stops=0,
+    )
+    plan = TravelPlan(request=make_request(), flight_options=[option], currency="PLN")
+
+    text = nodes._format_plan(plan)
+
+    assert (
+        "- Outbound: LOT LO123 WAW -> LHR 2026-12-15 08:00 -> "
+        "2026-12-15 11:00 (500 PLN, direct)" in text
+    )
+    assert (
+        "  Return: LOT LO124 LHR -> WAW 2026-12-17 17:00 -> "
+        "2026-12-17 20:00 (180 min, direct)" in text
+    )
+    # The itinerary price is shown once, not per segment.
+    assert text.count("500 PLN") == 1
+
+
+def test_format_plan_reports_connecting_and_missing_return() -> None:
+    option = _flight_option(stops=1)
+    plan = TravelPlan(request=make_request(), flight_options=[option], currency="PLN")
+
+    text = nodes._format_plan(plan)
+
+    assert "1 stop(s)" in text
+    assert "Return flight details are unavailable." in text
+
+
+def test_format_plan_omits_flights_when_none() -> None:
+    plan = TravelPlan(request=make_request(), currency="PLN")
+
+    assert "Flights:" not in nodes._format_plan(plan)
+
+
+def _flight_tool_messages(
+    airline: str = "PARSED", *, with_return: bool = True
+) -> list[Any]:
+    option: dict[str, Any] = {
+        "flights": [
+            {
+                "departure_airport": {"id": "WAW", "time": "2026-12-15 08:00"},
+                "arrival_airport": {"id": "LHR", "time": "2026-12-15 11:00"},
+                "airline": airline,
+                "flight_number": "LO 1",
+                "duration": 180,
+            }
+        ],
+        "total_duration": 180,
+        "price": 500,
+    }
+    if with_return:
+        option["return_option"] = {
+            "flights": [
+                {
+                    "departure_airport": {"id": "LHR", "time": "2026-12-17 17:00"},
+                    "arrival_airport": {"id": "WAW", "time": "2026-12-17 20:00"},
+                    "airline": airline,
+                    "flight_number": "LO 2",
+                    "duration": 180,
+                }
+            ]
+        }
+    payload = {
+        "best_flights": [option],
+        "other_flights": [],
+        "return_status": "available" if with_return else "missing_token",
+        "requested_currency": "PLN",
+    }
+    return [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "travel-search_search_flights",
+                    "args": {},
+                    "id": "f1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(
+            content=[{"type": "text", "text": json.dumps(payload)}],
+            tool_call_id="f1",
+            name="travel-search_search_flights",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_transport_node_uses_parsed_flights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_flight = (
+        transport_response().flight_options[0].model_copy(update={"airline": "LLM"})
+    )
+
+    async def fake_transport_agent() -> Any:
+        return FakeAgent(
+            TransportResponse(flight_options=[llm_flight]),
+            messages=_flight_tool_messages("PARSED"),
+        )
+
+    monkeypatch.setattr(nodes, "create_transport_agent", fake_transport_agent)
+
+    result = await nodes.transport_agent(create_initial_state(make_request()))
+
+    assert [flight.airline for flight in result["flight_options"]] == ["PARSED"]
+    assert result["flight_options"][0].has_return is True
+
+
+@pytest.mark.asyncio
+async def test_transport_node_does_not_fall_back_on_malformed_flights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_transport_agent() -> Any:
+        return FakeAgent(
+            TransportResponse(flight_options=transport_response().flight_options),
+            messages=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "travel-search_search_flights",
+                            "args": {},
+                            "id": "f1",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                ToolMessage(
+                    content=[
+                        {"type": "text", "text": json.dumps({"best_flights": "x"})}
+                    ],
+                    tool_call_id="f1",
+                    name="travel-search_search_flights",
+                ),
+            ],
+        )
+
+    monkeypatch.setattr(nodes, "create_transport_agent", fake_transport_agent)
+
+    result = await nodes.transport_agent(create_initial_state(make_request()))
+
+    assert result["flight_options"] == []
+
+
+def test_finalize_plan_success_sets_completed_status() -> None:
+    state = create_initial_state(make_request())
+    state["weather"] = destination_response().weather
+
+    result = nodes.finalize_plan(state)
+
+    assert result["status"] == "completed"
+    assert result["final_plan"] is not None
+
+
+def test_finalize_plan_unusable_state_fails() -> None:
+    state = create_initial_state(make_request())
+
+    result = nodes.finalize_plan(state)
+
+    assert result["status"] == "failed"
+    assert result["final_plan"] is None
+    assert result["errors"] == ["The workflow could not produce a usable travel plan."]

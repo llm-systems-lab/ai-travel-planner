@@ -1,0 +1,314 @@
+"""Deterministic parsing of SerpApi Google Flights tool results.
+
+Flights are parsed from the raw provider payloads rather than model output, so
+round-trip results, stops, prices and timestamps are preserved faithfully. The
+Travel Search MCP tool performs the round-trip continuation request and attaches
+the first return option as ``return_option`` plus a ``return_status``.
+"""
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from pydantic import ValidationError
+
+from travel_agent.places import tool_message_payload
+from travel_agent.schemas import FlightOption
+
+FLIGHT_TOOL_NAMES = ("search_flights", "travel-search_search_flights")
+
+STATUS_NOT_CALLED = "not_called"
+STATUS_FAILED = "failed"
+STATUS_NO_RESULTS = "no_results"
+STATUS_AVAILABLE = "available"
+
+_CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
+_DATETIME_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S")
+
+
+@dataclass(frozen=True)
+class FlightExtraction:
+    """Parsed flight options plus how the flight search went."""
+
+    flights: list[FlightOption]
+    status: str
+    notes: list[str]
+    return_status: str | None = None
+
+
+def _tool_call_index(messages: list[Any]) -> dict[str, str]:
+    index: dict[str, str] = {}
+    for message in messages:
+        for call in getattr(message, "tool_calls", None) or []:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id")
+            name = call.get("name")
+            if isinstance(call_id, str) and isinstance(name, str):
+                index[call_id] = name
+    return index
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    for fmt in _DATETIME_FORMATS:
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _integer(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0:
+        return None
+    return int(value)
+
+
+def _direction(option: Any) -> dict[str, Any] | None:
+    """Parse one direction (outbound or return) from a SerpApi option."""
+    if not isinstance(option, dict):
+        return None
+    legs = option.get("flights")
+    if not isinstance(legs, list) or not legs:
+        return None
+    first, last = legs[0], legs[-1]
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        return None
+
+    departure_airport = first.get("departure_airport")
+    arrival_airport = last.get("arrival_airport")
+    if not isinstance(departure_airport, dict) or not isinstance(arrival_airport, dict):
+        return None
+
+    departure_id = departure_airport.get("id")
+    arrival_id = arrival_airport.get("id")
+    airline = first.get("airline")
+    departure_at = _parse_datetime(departure_airport.get("time"))
+    arrival_at = _parse_datetime(arrival_airport.get("time"))
+    if (
+        not isinstance(departure_id, str)
+        or not departure_id
+        or not isinstance(arrival_id, str)
+        or not arrival_id
+        or not isinstance(airline, str)
+        or not airline
+        or departure_at is None
+        or arrival_at is None
+    ):
+        return None
+
+    duration = _integer(option.get("total_duration"))
+    if duration is None:
+        leg_durations = [_integer(leg.get("duration")) for leg in legs]
+        if leg_durations and all(value is not None for value in leg_durations):
+            duration = sum(value for value in leg_durations if value is not None)
+        elif arrival_at > departure_at:
+            duration = int((arrival_at - departure_at).total_seconds() // 60)
+    if duration is None:
+        return None
+
+    flight_number = first.get("flight_number")
+    return {
+        "airline": airline,
+        "flight_number": flight_number if isinstance(flight_number, str) else None,
+        "departure_airport": departure_id,
+        "arrival_airport": arrival_id,
+        "departure_at": departure_at,
+        "arrival_at": arrival_at,
+        "duration_minutes": duration,
+        "stops": max(len(legs) - 1, 0),
+    }
+
+
+def _build_option(option: Any, currency: str) -> FlightOption | None:
+    outbound = _direction(option)
+    if outbound is None or not isinstance(option, dict):
+        return None
+
+    price = option.get("price")
+    if isinstance(price, bool) or not isinstance(price, (int, float)) or price < 0:
+        return None
+
+    return_option = option.get("return_option")
+    return_leg = _direction(return_option) if isinstance(return_option, dict) else None
+
+    try:
+        return FlightOption(
+            airline=outbound["airline"],
+            flight_number=outbound["flight_number"],
+            departure_airport=outbound["departure_airport"],
+            arrival_airport=outbound["arrival_airport"],
+            departure_at=outbound["departure_at"],
+            arrival_at=outbound["arrival_at"],
+            duration_minutes=outbound["duration_minutes"],
+            stops=outbound["stops"],
+            price=Decimal(str(price)),
+            currency=currency,
+            return_airline=return_leg["airline"] if return_leg else None,
+            return_flight_number=return_leg["flight_number"] if return_leg else None,
+            return_departure_airport=(
+                return_leg["departure_airport"] if return_leg else None
+            ),
+            return_arrival_airport=return_leg["arrival_airport"]
+            if return_leg
+            else None,
+            return_departure_at=return_leg["departure_at"] if return_leg else None,
+            return_arrival_at=return_leg["arrival_at"] if return_leg else None,
+            return_duration_minutes=(
+                return_leg["duration_minutes"] if return_leg else None
+            ),
+            return_stops=return_leg["stops"] if return_leg else None,
+        )
+    except (ValidationError, InvalidOperation):
+        return None
+
+
+def _options(payload: dict[str, Any]) -> list[Any] | None:
+    """Return the combined best/other options, or ``None`` when malformed."""
+    best = payload.get("best_flights")
+    other = payload.get("other_flights")
+    if not isinstance(best, list) and not isinstance(other, list):
+        return None
+    options: list[Any] = []
+    if isinstance(best, list):
+        options.extend(best)
+    if isinstance(other, list):
+        options.extend(other)
+    return options
+
+
+def _continuation_index(options: list[Any]) -> int | None:
+    """Index of the option whose ``departure_token`` drove the continuation.
+
+    Mirrors the MCP selection logic: the first option (``best_flights`` before
+    ``other_flights``) carrying a non-empty string ``departure_token``.
+    """
+    for index, option in enumerate(options):
+        if not isinstance(option, dict):
+            continue
+        token = option.get("departure_token")
+        if isinstance(token, str) and token:
+            return index
+    return None
+
+
+def _resolve_currency(payload: dict[str, Any], fallback: str) -> str:
+    requested = payload.get("requested_currency")
+    if isinstance(requested, str) and _CURRENCY_PATTERN.fullmatch(requested):
+        return requested
+    return fallback
+
+
+def _dedupe_key(flight: FlightOption) -> tuple[Any, ...]:
+    return (
+        flight.airline,
+        flight.flight_number,
+        flight.departure_airport,
+        flight.arrival_airport,
+        flight.departure_at,
+        flight.arrival_at,
+        flight.return_airline,
+        flight.return_departure_at,
+    )
+
+
+def extract_flights(messages: list[Any], fallback_currency: str) -> FlightExtraction:
+    """Parse flight options from the agent's flight tool messages.
+
+    Distinguishes a missing search (``not_called``), a genuine no-results
+    response (``no_results``), a malformed/failed search (``failed``) and parsed
+    options (``available``). Malformed individual options are skipped without
+    discarding valid ones, and duplicate options are removed.
+    """
+    index = _tool_call_index(messages)
+    saw_message = False
+    saw_payload = False
+    saw_structured = False
+    no_results = False
+    return_status: str | None = None
+    flights: list[FlightOption] = []
+    seen: set[tuple[Any, ...]] = set()
+
+    for message in messages:
+        tool_name = getattr(message, "name", None)
+        tool_call_id = getattr(message, "tool_call_id", None)
+        if isinstance(tool_call_id, str) and tool_call_id in index:
+            tool_name = index[tool_call_id]
+        if tool_name not in FLIGHT_TOOL_NAMES:
+            continue
+
+        saw_message = True
+        if getattr(message, "status", None) == "error":
+            saw_payload = True
+            continue
+
+        payload = tool_message_payload(message)
+        if not isinstance(payload, dict):
+            saw_payload = True
+            continue
+        saw_payload = True
+
+        if payload.get("status") == "no_results":
+            no_results = True
+            continue
+        if payload.get("status") == "malformed":
+            continue
+
+        options = _options(payload)
+        if options is None:
+            continue
+        saw_structured = True
+
+        status = payload.get("return_status")
+        if isinstance(status, str):
+            return_status = status
+
+        currency = _resolve_currency(payload, fallback_currency)
+        # The MCP tool stores the continuation result at the top level; attach it
+        # only to the outbound option whose departure_token drove that request.
+        top_level_return = payload.get("return_option")
+        continuation_index = (
+            _continuation_index(options) if isinstance(top_level_return, dict) else None
+        )
+        for index, option in enumerate(options):
+            candidate = option
+            if index == continuation_index and isinstance(option, dict):
+                candidate = {**option, "return_option": top_level_return}
+            flight = _build_option(candidate, currency)
+            if flight is None:
+                continue
+            key = _dedupe_key(flight)
+            if key in seen:
+                continue
+            seen.add(key)
+            flights.append(flight)
+
+    if flights:
+        status = STATUS_AVAILABLE
+    elif no_results or saw_structured:
+        status = STATUS_NO_RESULTS
+    elif (
+        saw_payload
+        or saw_message
+        or any(name in FLIGHT_TOOL_NAMES for name in index.values())
+    ):
+        status = STATUS_FAILED
+    else:
+        status = STATUS_NOT_CALLED
+
+    notes: list[str] = []
+    if return_status == "failed":
+        notes.append("Return flights could not be retrieved due to a provider error.")
+
+    return FlightExtraction(
+        flights=flights,
+        status=status,
+        notes=notes,
+        return_status=return_status,
+    )

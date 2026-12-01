@@ -67,6 +67,27 @@ async def test_search_flights_omits_return_date_when_not_provided() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_flights_forwards_departure_token() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return httpx.Response(200, json={"best_flights": []})
+
+    async with make_client(handler) as client:
+        await client.search_flights(
+            departure_id="WAW",
+            arrival_id="LHR",
+            outbound_date="2026-12-15",
+            return_date="2026-12-18",
+            departure_token="outbound-token-123",
+        )
+
+    assert captured["departure_token"] == "outbound-token-123"
+    assert captured["type"] == "1"
+
+
+@pytest.mark.asyncio
 async def test_search_flights_logs_sanitized_params_without_api_key(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

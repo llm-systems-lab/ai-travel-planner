@@ -114,6 +114,7 @@ class SerpApiClient:
         arrival_id: str,
         outbound_date: str,
         return_date: str | None = None,
+        departure_token: str | None = None,
         **params: Any,
     ) -> dict[str, Any]:
         """Search Google Flights via SerpApi.
@@ -123,6 +124,9 @@ class SerpApiClient:
         parameter is derived from ``return_date`` (``"1"`` for a round trip,
         ``"2"`` for one way). Additional supported parameters (for example
         ``adults`` or ``currency``) can be passed as keyword arguments.
+
+        For round trips, SerpApi returns the outbound options first; pass the
+        outbound option's ``departure_token`` to retrieve its return flights.
         """
         query: dict[str, Any] = {
             "departure_id": departure_id,
@@ -131,6 +135,8 @@ class SerpApiClient:
         }
         if return_date is not None:
             query["return_date"] = return_date
+        if departure_token is not None:
+            query["departure_token"] = departure_token
         query.update(params)
         # Google Flights: "1" is round trip (has a return date), "2" is one way.
         query["type"] = "1" if return_date is not None else "2"
@@ -138,12 +144,13 @@ class SerpApiClient:
         # (never the API key).
         logger.info(
             "Google Flights request: departure_id=%s arrival_id=%s "
-            "outbound_date=%s return_date=%s type=%s",
+            "outbound_date=%s return_date=%s type=%s has_departure_token=%s",
             query["departure_id"],
             query["arrival_id"],
             query["outbound_date"],
             query.get("return_date"),
             query["type"],
+            departure_token is not None,
         )
         return await self._search("google_flights", query)
 

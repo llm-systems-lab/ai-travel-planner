@@ -58,7 +58,9 @@ async def test_search_flights_calls_client() -> None:
         ctx=ctx,
     )
 
-    assert result == {"best_flights": []}
+    assert result["best_flights"] == []
+    assert result["return_status"] == "missing_token"
+    assert result["requested_currency"] is None
     client.search_flights.assert_awaited_once_with(
         departure_id="WAW",
         arrival_id="LHR",
@@ -135,6 +137,27 @@ async def test_search_hotels_calls_client() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_flights_forwards_departure_token() -> None:
+    client = AsyncMock()
+    client.search_flights.return_value = {"best_flights": []}
+    ctx = _context(client)
+
+    await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-18",
+        departure_token="outbound-token-123",
+        ctx=ctx,
+    )
+
+    assert (
+        client.search_flights.await_args.kwargs["departure_token"]
+        == "outbound-token-123"
+    )
+
+
+@pytest.mark.asyncio
 async def test_search_flights_error_is_wrapped() -> None:
     client = AsyncMock()
     client.search_flights.side_effect = SerpApiError("SerpApi returned HTTP 401.")
@@ -174,6 +197,9 @@ async def test_search_flights_no_results_returns_structured_response() -> None:
         ),
     }
 
+    # A valid no-results response must not trigger repeated searches.
+    client.search_flights.assert_awaited_once()
+
 
 @pytest.mark.asyncio
 async def test_search_hotels_error_is_wrapped() -> None:
@@ -188,3 +214,208 @@ async def test_search_hotels_error_is_wrapped() -> None:
             check_out_date="2026-12-20",
             ctx=ctx,
         )
+
+
+def _flight_leg(
+    dep: str = "WAW",
+    arr: str = "LHR",
+    dep_time: str = "2026-12-15 08:00",
+    arr_time: str = "2026-12-15 11:00",
+) -> dict[str, Any]:
+    return {
+        "departure_airport": {"id": dep, "time": dep_time},
+        "arrival_airport": {"id": arr, "time": arr_time},
+        "airline": "LOT",
+        "flight_number": "LO 123",
+        "duration": 180,
+    }
+
+
+def _outbound(*, token: str | None = "tok-1") -> dict[str, Any]:
+    option: dict[str, Any] = {
+        "flights": [_flight_leg()],
+        "total_duration": 180,
+        "price": 500,
+    }
+    if token is not None:
+        option["departure_token"] = token
+    return {"best_flights": [option], "other_flights": []}
+
+
+def _return_option() -> dict[str, Any]:
+    return {
+        "flights": [
+            _flight_leg(
+                dep="LHR",
+                arr="WAW",
+                dep_time="2026-12-17 17:00",
+                arr_time="2026-12-17 20:00",
+            )
+        ],
+        "total_duration": 180,
+        "price": 500,
+        "booking_token": "book-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_flights_performs_round_trip_continuation() -> None:
+    client = AsyncMock()
+    client.search_flights.side_effect = [
+        _outbound(),
+        {"best_flights": [_return_option()], "other_flights": []},
+    ]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        currency="PLN",
+        ctx=ctx,
+    )
+
+    assert client.search_flights.await_count == 2
+    second = client.search_flights.await_args_list[1].kwargs
+    assert second["departure_token"] == "tok-1"
+    assert second["departure_id"] == "WAW"
+    assert second["return_date"] == "2026-12-17"
+    assert second["currency"] == "PLN"
+    assert result["return_status"] == "available"
+    assert result["return_option"]["flights"][0]["arrival_airport"]["id"] == "WAW"
+    assert result["requested_currency"] == "PLN"
+
+
+@pytest.mark.asyncio
+async def test_search_flights_missing_token_makes_single_call() -> None:
+    client = AsyncMock()
+    client.search_flights.return_value = _outbound(token=None)
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "missing_token"
+    assert "return_option" not in result
+    assert client.search_flights.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_flights_empty_continuation() -> None:
+    client = AsyncMock()
+    client.search_flights.side_effect = [
+        _outbound(),
+        {"best_flights": [], "other_flights": []},
+    ]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "empty"
+    assert "return_option" not in result
+
+
+@pytest.mark.asyncio
+async def test_search_flights_continuation_no_results_is_empty() -> None:
+    client = AsyncMock()
+    client.search_flights.side_effect = [
+        _outbound(),
+        SerpApiError("Google Flights hasn't returned any results for this query."),
+    ]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "empty"
+
+
+@pytest.mark.asyncio
+async def test_search_flights_continuation_error_is_failed() -> None:
+    client = AsyncMock()
+    client.search_flights.side_effect = [
+        _outbound(),
+        SerpApiError("provider exploded"),
+    ]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_search_flights_one_way_makes_single_call() -> None:
+    client = AsyncMock()
+    client.search_flights.return_value = _outbound()
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "one_way"
+    assert client.search_flights.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_flights_explicit_token_returns_raw_response() -> None:
+    client = AsyncMock()
+    continuation = {"best_flights": [_return_option()], "other_flights": []}
+    client.search_flights.return_value = continuation
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        departure_token="tok-1",
+        ctx=ctx,
+    )
+
+    assert result == continuation
+    assert "return_status" not in result
+
+
+@pytest.mark.asyncio
+async def test_search_flights_malformed_initial_response() -> None:
+    client = AsyncMock()
+    client.search_flights.return_value = "not-a-dict"
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        ctx=ctx,
+    )
+
+    assert result["status"] == "malformed"

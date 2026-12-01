@@ -26,6 +26,8 @@ from travel_agent.agents.destination import (
 )
 from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_agent
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
+from travel_agent.flights import STATUS_NOT_CALLED as FLIGHTS_NOT_CALLED
+from travel_agent.flights import extract_flights
 from travel_agent.hotels import hotels_from_tool_messages
 from travel_agent.hotels import rank_hotels as _rank_hotels
 from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, RESTAURANT_CATEGORIES
@@ -47,6 +49,7 @@ from travel_agent.places import (
 )
 from travel_agent.schemas import (
     DailyWeather,
+    FlightOption,
     HotelOption,
     ItineraryActivity,
     ItineraryDay,
@@ -764,10 +767,21 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
     # back to the agent's structured output only when none are available.
     deterministic_hotels = hotels_from_tool_messages(result.get("messages", []))
 
+    # Flights are parsed deterministically from the provider payloads (including
+    # the round-trip continuation result). Only fall back to the agent's
+    # structured output when the flight tool was never called.
+    flight_extraction = extract_flights(
+        result.get("messages", []), fallback_currency=str(request.currency)
+    )
+    if flight_extraction.status == FLIGHTS_NOT_CALLED:
+        flight_options = list(response.flight_options)
+    else:
+        flight_options = flight_extraction.flights
+
     return {
-        "flight_options": response.flight_options,
+        "flight_options": flight_options,
         "hotel_options": deterministic_hotels or response.hotel_options,
-        "notes": response.notes,
+        "notes": [*response.notes, *flight_extraction.notes],
     }
 
 
@@ -1670,7 +1684,7 @@ def finalize_plan(state: TravelState) -> dict[str, Any]:
             "final_plan": None,
             "errors": ["The workflow could not produce a usable travel plan."],
         }
-    return {"final_plan": build_travel_plan(state)}
+    return {"final_plan": build_travel_plan(state), "status": "completed"}
 
 
 def _escape(text: str) -> str:
@@ -1824,6 +1838,47 @@ def _weather_line(day: DailyWeather) -> str:
     return f"- {day.date}: {detail}" if detail else f"- {day.date}"
 
 
+def _flight_line(option: FlightOption) -> str:
+    """Render the outbound direction of a flight option (price once)."""
+    number = option.flight_number or ""
+    stops = "direct" if option.stops == 0 else f"{option.stops} stop(s)"
+    return (
+        f"- Outbound: {_escape(option.airline)} {_escape(number)} "
+        f"{_escape(option.departure_airport)} -> "
+        f"{_escape(option.arrival_airport)} "
+        f"{option.departure_at:%Y-%m-%d %H:%M} -> "
+        f"{option.arrival_at:%Y-%m-%d %H:%M} "
+        f"({option.price} {option.currency}, {stops})"
+    )
+
+
+def _return_flight_line(option: FlightOption) -> str:
+    """Render the return direction of a flight option when present."""
+    parts = ["  Return:"]
+    airline = option.return_airline or option.airline
+    number = option.return_flight_number or ""
+    parts.append(f" {_escape(airline)} {_escape(number)}")
+    if option.return_departure_airport and option.return_arrival_airport:
+        parts.append(
+            f" {_escape(option.return_departure_airport)} -> "
+            f"{_escape(option.return_arrival_airport)}"
+        )
+    if option.return_departure_at is not None:
+        parts.append(f" {option.return_departure_at:%Y-%m-%d %H:%M}")
+        if option.return_arrival_at is not None:
+            parts.append(f" -> {option.return_arrival_at:%Y-%m-%d %H:%M}")
+    details: list[str] = []
+    if option.return_duration_minutes is not None:
+        details.append(f"{option.return_duration_minutes} min")
+    if option.return_stops is not None:
+        details.append(
+            "direct" if option.return_stops == 0 else f"{option.return_stops} stop(s)"
+        )
+    if details:
+        parts.append(f" ({', '.join(details)})")
+    return "".join(parts)
+
+
 def _format_plan(plan: TravelPlan) -> str:
     request = plan.request
     lines = [
@@ -1835,14 +1890,14 @@ def _format_plan(plan: TravelPlan) -> str:
 
     if plan.flight_options:
         lines.append("Flights:")
+        any_return = False
         for option in plan.flight_options:
-            number = option.flight_number or ""
-            lines.append(
-                f"- {_escape(option.airline)} {_escape(number)} "
-                f"{_escape(option.departure_airport)} -> "
-                f"{_escape(option.arrival_airport)} "
-                f"({option.price} {option.currency})"
-            )
+            lines.append(_flight_line(option))
+            if option.has_return:
+                any_return = True
+                lines.append(_return_flight_line(option))
+        if plan.request.return_date > plan.request.departure_date and not any_return:
+            lines.append("  Return flight details are unavailable.")
 
     if plan.hotel_options:
         lines.append("Hotels:")
@@ -1910,10 +1965,12 @@ async def send_plan_notification(text: str, chat_id: str) -> None:
 
 
 async def notify_user(state: TravelState) -> dict[str, Any]:
-    """Deliver the completed plan, handling notification failure separately."""
-    if state.get("status") == "completed":
-        return {}
+    """Deliver the completed plan, handling notification failure separately.
 
+    The node runs at most once per workflow (``finalize_plan`` routes here only
+    when a usable plan and a recipient exist), so notification is sent exactly
+    once.
+    """
     plan = state.get("final_plan")
     if plan is None:
         return {

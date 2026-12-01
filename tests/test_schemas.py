@@ -521,3 +521,76 @@ def test_hotel_option_website_url_defaults_to_none() -> None:
     )
 
     assert hotel.website_url is None
+
+
+def test_flight_option_round_trip_fields() -> None:
+    from datetime import datetime
+    from decimal import Decimal
+
+    from travel_agent.schemas import FlightOption
+
+    option = FlightOption(
+        airline="LOT",
+        flight_number="LO123",
+        departure_airport="WAW",
+        arrival_airport="LHR",
+        departure_at=datetime(2026, 12, 15, 8, 0),
+        arrival_at=datetime(2026, 12, 15, 11, 0),
+        duration_minutes=180,
+        stops=0,
+        price=Decimal("500"),
+        currency="PLN",
+        return_departure_airport="LHR",
+        return_arrival_airport="WAW",
+        return_departure_at=datetime(2026, 12, 17, 17, 0),
+        return_arrival_at=datetime(2026, 12, 17, 20, 0),
+    )
+
+    assert option.has_return is True
+    assert option.model_dump()["return_departure_airport"] == "LHR"
+    assert option.model_dump()["price"] == Decimal("500")
+
+
+def test_flight_option_one_way_has_no_return() -> None:
+    from datetime import datetime
+    from decimal import Decimal
+
+    from travel_agent.schemas import FlightOption
+
+    option = FlightOption(
+        airline="LOT",
+        departure_airport="WAW",
+        arrival_airport="LHR",
+        departure_at=datetime(2026, 12, 15, 8, 0),
+        arrival_at=datetime(2026, 12, 15, 11, 0),
+        duration_minutes=180,
+        stops=0,
+        price=Decimal("500"),
+        currency="PLN",
+    )
+
+    assert option.has_return is False
+    assert option.return_departure_at is None
+
+
+def test_flight_option_rejects_invalid_return_duration() -> None:
+    from datetime import datetime
+    from decimal import Decimal
+
+    import pytest
+
+    from travel_agent.schemas import FlightOption
+
+    with pytest.raises(ValueError):
+        FlightOption(
+            airline="LOT",
+            departure_airport="WAW",
+            arrival_airport="LHR",
+            departure_at=datetime(2026, 12, 15, 8, 0),
+            arrival_at=datetime(2026, 12, 15, 11, 0),
+            duration_minutes=180,
+            stops=0,
+            price=Decimal("500"),
+            currency="PLN",
+            return_duration_minutes=-1,
+        )

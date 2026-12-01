@@ -2,10 +2,13 @@
 
 import logging
 
+from dotenv import load_dotenv
 from fastapi import FastAPI
 
 from travel_agent.api.routes import router as trips_router
 from travel_agent.config import get_settings
+
+load_dotenv()
 
 HEALTH_PATH = "/health"
 

@@ -86,7 +86,13 @@ class TravelRequest(BaseModel):
 
 
 class FlightOption(BaseModel):
-    """A normalized flight search result."""
+    """A normalized flight search result.
+
+    The main fields describe the **outbound** direction. For round trips the
+    optional ``return_*`` fields describe the return direction of the same
+    itinerary; ``price``/``currency`` describe the whole itinerary once, not each
+    segment.
+    """
 
     airline: str
     flight_number: str | None = None
@@ -99,6 +105,23 @@ class FlightOption(BaseModel):
     price: Decimal = Field(ge=0)
     currency: CurrencyCode
     booking_url: str | None = None
+    return_airline: str | None = None
+    return_flight_number: str | None = None
+    return_departure_airport: str | None = None
+    return_arrival_airport: str | None = None
+    return_departure_at: datetime | None = None
+    return_arrival_at: datetime | None = None
+    return_duration_minutes: int | None = Field(default=None, ge=0)
+    return_stops: int | None = Field(default=None, ge=0)
+
+    @property
+    def has_return(self) -> bool:
+        """Return True when return-direction details are present."""
+        return (
+            self.return_departure_at is not None
+            or self.return_departure_airport is not None
+            or self.return_arrival_airport is not None
+        )
 
 
 class HotelOption(BaseModel):

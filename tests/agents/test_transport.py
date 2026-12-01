@@ -279,3 +279,16 @@ def test_flight_tool_logging_leaves_other_tools_unchanged() -> None:
     tool = FakeTool()
 
     assert transport._with_flight_logging(tool) is tool
+
+
+def test_system_prompt_delegates_return_retrieval_to_tool() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "automatically" in lowered
+    assert "do not handle" in lowered and "departure_token" in lowered
+    assert "do not extract flight details yourself" in lowered
+    assert "currency" in lowered
+
+
+def test_system_prompt_does_not_ask_for_continuation_calls() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "make continuation requests" in lowered
