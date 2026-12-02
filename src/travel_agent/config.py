@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
 
+    # CORS: comma-separated list of origins allowed to call the API from a
+    # browser (local dev by default; add the deployed frontend origin here).
+    cors_allow_origins: str = "http://localhost:5173"
+
 
 @lru_cache
 def get_settings() -> Settings:

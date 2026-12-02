@@ -256,6 +256,7 @@ cp .env.example .env
 | `LANGSMITH_API_KEY` | No | LangSmith API key (when tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project name (when tracing) |
 | `TRACING_RUN_TYPE` | No | Classifies the run as `prod`, `smoke` or `pytest` (written only as the `run_type` metadata attribute). Set to `prod` on Render; the smoke scripts force `smoke` and the test suite forces `pytest`. Unset locally attaches nothing; an invalid value raises an error. |
+| `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins allowed to call the API (default `http://localhost:5173`). Add the deployed frontend origin (for example the Azure Static Web Apps URL) for production; no code change is needed. |
 
 ### Where to get the keys
 

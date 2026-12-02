@@ -1,0 +1,161 @@
+// TypeScript mirrors of the backend Pydantic schemas
+// (src/travel_agent/schemas.py). Pydantic serializes ``Decimal`` fields as
+// JSON strings, so every price/cost field is typed as ``string``.
+
+export type TravelPace = 'relaxed' | 'moderate' | 'packed'
+export type MealPeriod = 'breakfast' | 'lunch' | 'dinner'
+
+/**
+ * Request body for `POST /api/v1/trips`.
+ *
+ * `telegram_chat_id` exists on the backend schema but is intentionally NOT
+ * exposed or sent by the frontend (notifications are server-side only).
+ */
+export interface TravelRequest {
+  origin: string
+  destination: string
+  /** ISO date, e.g. "2026-12-15". */
+  departure_date: string
+  /** ISO date; must be later than `departure_date`. */
+  return_date: string
+  adults: number
+  children_ages?: number[]
+  total_budget?: number | null
+  currency?: string
+  interests?: string[]
+  travel_pace?: TravelPace
+  hotel_preferences?: string[]
+  transport_preferences?: string[]
+  additional_notes?: string | null
+}
+
+export interface FlightOption {
+  airline: string
+  flight_number: string | null
+  departure_airport: string
+  arrival_airport: string
+  /** ISO datetime. */
+  departure_at: string
+  /** ISO datetime. */
+  arrival_at: string
+  duration_minutes: number
+  stops: number
+  /** Whole round-trip itinerary price (Decimal serialized as a string). */
+  price: string
+  currency: string
+  booking_url: string | null
+  return_airline: string | null
+  return_flight_number: string | null
+  return_departure_airport: string | null
+  return_arrival_airport: string | null
+  return_departure_at: string | null
+  return_arrival_at: string | null
+  return_duration_minutes: number | null
+  return_stops: number | null
+}
+
+export interface HotelOption {
+  name: string
+  address: string | null
+  rating: number | null
+  review_count: number | null
+  hotel_class: number | null
+  /** Decimal serialized as a string. */
+  price_total: string | null
+  /** Decimal serialized as a string. */
+  price_per_night: string | null
+  currency: string | null
+  /** ISO date. */
+  check_in_date: string
+  /** ISO date. */
+  check_out_date: string
+  amenities: string[]
+  website_url: string | null
+  booking_url: string | null
+  latitude: number | null
+  longitude: number | null
+}
+
+export interface Place {
+  name: string
+  category: string
+  address: string | null
+  description: string | null
+  latitude: number
+  longitude: number
+  rating: number | null
+  website: string | null
+  estimated_visit_duration_minutes: number | null
+  source_categories: string[] | null
+  coordinates_verified: boolean
+}
+
+export interface DailyWeather {
+  /** ISO date. */
+  date: string
+  weather_code: number | null
+  temperature_max: number | null
+  temperature_min: number | null
+  precipitation_probability: number | null
+  precipitation_sum: number | null
+  wind_speed_max: number | null
+}
+
+export interface WeatherForecast {
+  latitude: number
+  longitude: number
+  timezone: string
+  forecast_available: boolean
+  days: DailyWeather[]
+}
+
+export interface ItineraryActivity {
+  time: string | null
+  end_time: string | null
+  name: string
+  category: string
+  meal_period: MealPeriod | null
+  description: string | null
+  location: string | null
+  latitude: number | null
+  longitude: number | null
+  coordinates_verified: boolean
+  duration_minutes: number | null
+  travel_distance_km: number | null
+  travel_duration_minutes: number | null
+  /** Decimal serialized as a string. */
+  estimated_cost: string | null
+  currency: string | null
+}
+
+export interface ItineraryDay {
+  /** ISO date. */
+  date: string
+  title: string
+  activities: ItineraryActivity[]
+}
+
+export interface TravelPlan {
+  request: TravelRequest
+  flight_options: FlightOption[]
+  hotel_options: HotelOption[]
+  weather: WeatherForecast | null
+  places: Place[]
+  itinerary: ItineraryDay[]
+  /** Decimal serialized as a string, or null when it cannot be computed. */
+  estimated_total_cost: string | null
+  currency: string
+  selected_flight: FlightOption | null
+  selected_hotel: HotelOption | null
+  notes: string[]
+}
+
+export interface ValidationIssue {
+  loc: (string | number)[]
+  msg: string
+  type: string
+}
+
+export interface ValidationErrorResponse {
+  detail: ValidationIssue[]
+}
