@@ -58,6 +58,7 @@ import {
 } from './options'
 import { EMPTY_TRIP_FORM, toTravelRequest, tripFormSchema } from './schema'
 import type { TripFormValues } from './schema'
+import TripLoading from './TripLoading'
 
 const CHILD_AGES = Array.from({ length: 18 }, (_, age) => String(age))
 
@@ -279,6 +280,8 @@ function TripForm() {
       setSubmitError(describeError(error))
     }
   }
+
+  const showLoading = isSubmitting
 
   return (
     <Form {...form}>
@@ -701,6 +704,9 @@ function TripForm() {
             </Button>
           </div>
         </Card>
+        {showLoading ? (
+          <TripLoading request={toTravelRequest(form.getValues())} />
+        ) : null}
       </form>
     </Form>
   )
