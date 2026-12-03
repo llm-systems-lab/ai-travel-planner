@@ -2,9 +2,10 @@ import type { ValidationErrorResponse, ValidationIssue } from '../types/api'
 
 /**
  * Generous default timeout: the backend runs the whole agent synchronously and
- * Render's free tier cold-starts, so a plan request can take a minute or more.
+ * Render's free tier cold-starts, so a plan request can take several minutes
+ * (a verified real run took ~4 minutes).
  */
-export const DEFAULT_TIMEOUT_MS = 180_000
+export const DEFAULT_TIMEOUT_MS = 300_000
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 

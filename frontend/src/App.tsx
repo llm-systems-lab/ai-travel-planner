@@ -22,9 +22,6 @@ import {
 
 import heroImage from "@/assets/santorini-sunset.png";
 
-import { USE_MOCK } from "@/mocks";
-import MockScenarioControl from "@/mocks/MockScenarioControl";
-
 import TripForm from "./features/trip/TripForm";
 
 const HERO_IMAGE = heroImage;
@@ -227,8 +224,6 @@ function App() {
       <main className="relative z-10 mx-auto -mt-8 max-w-6xl px-4 pb-16 sm:px-6">
         <TripForm />
       </main>
-
-      {USE_MOCK ? <MockScenarioControl /> : null}
     </div>
   );
 }
