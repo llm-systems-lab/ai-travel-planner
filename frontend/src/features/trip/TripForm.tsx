@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { format, parseISO } from 'date-fns'
+import { addDays, format, parseISO, startOfDay } from 'date-fns'
 import {
   ArrowRight,
   Baby,
@@ -22,7 +22,12 @@ import { useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Controller, useFieldArray, useForm } from 'react-hook-form'
 
-import { ApiError, ApiValidationError } from '../../api/client'
+import {
+  ApiError,
+  ApiNetworkError,
+  ApiTimeoutError,
+  ApiValidationError,
+} from '../../api/client'
 import { createTrip } from '../../api/trips'
 import type { TravelPlan } from '../../types/api'
 
@@ -58,6 +63,9 @@ import {
 } from './options'
 import { EMPTY_TRIP_FORM, toTravelRequest, tripFormSchema } from './schema'
 import type { TripFormValues } from './schema'
+import TripError from '../results/TripError'
+import TripResults from '../results/TripResults'
+
 import TripLoading from './TripLoading'
 
 const CHILD_AGES = Array.from({ length: 18 }, (_, age) => String(age))
@@ -73,14 +81,30 @@ function describeError(error: unknown): string {
   return 'Something went wrong while generating the trip plan.'
 }
 
-function describePlan(plan: TravelPlan): string {
-  return (
-    'Trip plan generated successfully: ' +
-    `${plan.flight_options.length} flight option(s), ` +
-    `${plan.hotel_options.length} hotel option(s), ` +
-    `${plan.itinerary.length} itinerary day(s). ` +
-    'Detailed results will be added in a later phase.'
-  )
+function describeFatalError(error: unknown): { message: string; detail: string } {
+  if (error instanceof ApiNetworkError) {
+    return {
+      message:
+        "We couldn't reach the planning service. Please check your connection and try again.",
+      detail: error.message,
+    }
+  }
+  if (error instanceof ApiTimeoutError) {
+    return {
+      message: 'The planning service took too long to respond. Please try again.',
+      detail: error.message,
+    }
+  }
+  if (error instanceof ApiError) {
+    return {
+      message: 'Something went wrong while planning your trip. Please try again.',
+      detail: error.message,
+    }
+  }
+  return {
+    message: 'Something went wrong while planning your trip. Please try again.',
+    detail: String(error),
+  }
 }
 
 function Section({
@@ -112,12 +136,14 @@ function DatePicker({
   value,
   invalid,
   placeholder,
+  disabled,
   onChange,
 }: {
   id: string
   value: string
   invalid: boolean
   placeholder: string
+  disabled?: ComponentProps<typeof Calendar>['disabled']
   onChange: (value: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -148,6 +174,7 @@ function DatePicker({
         <Calendar
           mode="single"
           selected={selected}
+          disabled={disabled}
           className="w-full"
           onSelect={(date) => {
             if (date) {
@@ -266,22 +293,57 @@ function TripForm() {
     name: 'children_ages',
   })
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [resultSummary, setResultSummary] = useState<string | null>(null)
+  const [result, setResult] = useState<TravelPlan | null>(null)
+  const [fatalError, setFatalError] = useState<{ message: string } | null>(null)
   const isSubmitting = formState.isSubmitting
+
+  // Date pickers: no past dates, and departure/return stay correctly ordered.
+  const departureValue = form.watch('departure_date')
+  const returnValue = form.watch('return_date')
+  const today = startOfDay(new Date())
+  const parsedDeparture = departureValue ? parseISO(departureValue) : null
+  const parsedReturn = returnValue ? parseISO(returnValue) : null
+  const departureDisabled: ComponentProps<typeof Calendar>['disabled'] = [
+    { before: today },
+    ...(parsedReturn ? [{ after: addDays(parsedReturn, -1) }] : []),
+  ]
+  const returnDisabled: ComponentProps<typeof Calendar>['disabled'] = [
+    { before: parsedDeparture ? addDays(parsedDeparture, 1) : today },
+  ]
 
   async function onSubmit(values: TripFormValues) {
     if (isSubmitting) return
     setSubmitError(null)
-    setResultSummary(null)
+    setFatalError(null)
+    setResult(null)
     try {
       const plan = await createTrip(toTravelRequest(values))
-      setResultSummary(describePlan(plan))
+      setResult(plan)
     } catch (error) {
-      setSubmitError(describeError(error))
+      if (error instanceof ApiValidationError) {
+        setSubmitError(describeError(error))
+      } else {
+        const fatal = describeFatalError(error)
+        console.error('Trip planning failed:', fatal.detail)
+        setFatalError({ message: fatal.message })
+      }
     }
   }
 
   const showLoading = isSubmitting
+
+  if (result) {
+    return <TripResults plan={result} onPlanAnother={() => setResult(null)} />
+  }
+
+  if (fatalError) {
+    return (
+      <TripError
+        message={fatalError.message}
+        onRetry={() => setFatalError(null)}
+      />
+    )
+  }
 
   return (
     <Form {...form}>
@@ -341,6 +403,7 @@ function TripForm() {
                       value={field.value}
                       invalid={Boolean(fieldState.error)}
                       placeholder="Select date"
+                      disabled={departureDisabled}
                       onChange={field.onChange}
                     />
                     {fieldState.error?.message ? (
@@ -367,6 +430,7 @@ function TripForm() {
                       value={field.value}
                       invalid={Boolean(fieldState.error)}
                       placeholder="Select date"
+                      disabled={returnDisabled}
                       onChange={field.onChange}
                     />
                     {fieldState.error?.message ? (
@@ -662,12 +726,6 @@ function TripForm() {
           {submitError ? (
             <p className="mt-6 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {submitError}
-            </p>
-          ) : null}
-
-          {resultSummary ? (
-            <p className="mt-6 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-              {resultSummary}
             </p>
           ) : null}
 

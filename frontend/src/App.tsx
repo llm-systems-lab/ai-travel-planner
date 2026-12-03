@@ -7,10 +7,10 @@ import {
   Plane,
   Sparkles,
   Wallet,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
-import { Button } from '@/components/ui/button'
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -18,57 +18,60 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from '@/components/ui/dialog'
+} from "@/components/ui/dialog";
 
-import heroImage from '@/assets/santorini-sunset.png'
+import heroImage from "@/assets/santorini-sunset.png";
 
-import TripForm from './features/trip/TripForm'
+import { USE_MOCK } from "@/mocks";
+import MockScenarioControl from "@/mocks/MockScenarioControl";
 
-const HERO_IMAGE = heroImage
+import TripForm from "./features/trip/TripForm";
+
+const HERO_IMAGE = heroImage;
 
 const FEATURES: { icon: LucideIcon; label: string }[] = [
-  { icon: Sparkles, label: 'Smart recommendations' },
-  { icon: Compass, label: 'Personalized itinerary' },
-  { icon: BadgePercent, label: 'Best deals' },
-]
+  { icon: Sparkles, label: "Smart recommendations" },
+  { icon: Compass, label: "Personalized itinerary" },
+  { icon: BadgePercent, label: "Best deals" },
+];
 
 const CAPABILITIES: {
-  icon: LucideIcon
-  title: string
-  description: string
+  icon: LucideIcon;
+  title: string;
+  description: string;
 }[] = [
   {
     icon: Plane,
-    title: 'Search flights and hotels',
-    description: 'Find available travel options.',
+    title: "Search flights and hotels",
+    description: "Find available travel options.",
   },
   {
     icon: MapPin,
-    title: 'Discover places',
-    description: 'Explore attractions, restaurants, and points of interest.',
+    title: "Discover places",
+    description: "Explore attractions, restaurants, and points of interest.",
   },
   {
     icon: Calendar,
-    title: 'Generate itineraries',
-    description: 'Create personalized day-by-day travel plans.',
+    title: "Generate itineraries",
+    description: "Create personalized day-by-day travel plans.",
   },
   {
     icon: Wallet,
-    title: 'Estimate trip costs',
-    description: 'Get an overview of expected travel expenses.',
+    title: "Estimate trip costs",
+    description: "Get an overview of expected travel expenses.",
   },
-]
+];
 
 const TECH_STACK = [
-  'Python',
-  'FastAPI',
-  'LangGraph',
-  'MCP',
-  'SerpApi',
-  'Geoapify',
-  'React',
-  'TypeScript',
-]
+  "Python",
+  "FastAPI",
+  "LangGraph",
+  "MCP",
+  "SerpApi",
+  "Geoapify",
+  "React",
+  "TypeScript",
+];
 
 function App() {
   return (
@@ -90,7 +93,7 @@ function App() {
           {/* Left fade so the sea side blends into the page. */}
           <div className="absolute inset-0 bg-[linear-gradient(to_right,#f1f6fd_0%,#f1f6fd_16%,rgba(241,246,253,0.85)_32%,rgba(241,246,253,0.15)_50%,rgba(241,246,253,0)_60%)]" />
           {/* Bottom fade into the page. */}
-          <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#f1f6fd] via-[#f1f6fd]/75 to-transparent" />
+          <div className="absolute inset-x-0 bottom-0 h-28 bg-linear-to-t from-[#f1f6fd] via-[#f1f6fd]/75 to-transparent" />
         </div>
 
         {/* Soft clouds scattered around the background. */}
@@ -224,8 +227,10 @@ function App() {
       <main className="relative z-10 mx-auto -mt-8 max-w-6xl px-4 pb-16 sm:px-6">
         <TripForm />
       </main>
+
+      {USE_MOCK ? <MockScenarioControl /> : null}
     </div>
-  )
+  );
 }
 
-export default App
+export default App;
