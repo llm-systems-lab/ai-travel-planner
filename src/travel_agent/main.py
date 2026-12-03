@@ -4,6 +4,7 @@ import logging
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from travel_agent.api.routes import router as trips_router
 from travel_agent.config import get_settings
@@ -38,6 +39,21 @@ logging.getLogger("uvicorn.access").addFilter(HealthCheckAccessFilter())
 settings = get_settings()
 
 app = FastAPI(title=settings.app_name, version=settings.app_version)
+
+# Browser access is limited to the origins configured via CORS_ALLOW_ORIGINS
+# (local dev by default; set the deployed frontend origin in the environment).
+_cors_origins = [
+    origin.strip()
+    for origin in settings.cors_allow_origins.split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+    allow_credentials=False,
+)
 
 app.include_router(trips_router)
 
