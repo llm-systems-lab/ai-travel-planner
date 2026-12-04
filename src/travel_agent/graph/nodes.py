@@ -143,7 +143,10 @@ def _destination_prompt(request: TravelRequest) -> str:
         "buildings, landmarks and restaurants to search for, and to select the "
         "most relevant places.\n\n"
         "Resolve the destination coordinates, then find attractions and "
-        "restaurants and retrieve the weather forecast for the travel dates. "
+        "restaurants. Retrieve the weather forecast with `get_weather_forecast` "
+        "for the destination coordinates and the exact trip dates: "
+        f"start_date={request.departure_date.isoformat()} and "
+        f"end_date={request.return_date.isoformat()}. Do not use any other dates. "
         "Use only the available tools and report only what they return."
     )
 
@@ -728,8 +731,11 @@ def _itinerary_prompt(
             payload["weather"] = weather_payload
 
     return (
-        "Build a day-by-day itinerary from this research. Give every activity "
-        "an explicit start (`time`) and end (`end_time`) in HH:MM.\n\n"
+        "Build a day-by-day itinerary from this research. Return exactly one day "
+        "for every trip date from the departure date through the return date "
+        "inclusive; do not omit dates and do not leave a day empty while "
+        "researched places are available. Give every activity an explicit start "
+        "(`time`) and end (`end_time`) in HH:MM.\n\n"
         f"{json.dumps(payload, indent=2)}\n\n"
         "Spread the researched places across all usable trip days, group nearby "
         "places together, avoid unnecessary backtracking and leave realistic "
@@ -896,8 +902,9 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
         places = []
 
     # Weather is optional enrichment parsed deterministically from the
-    # Open-Meteo tool payloads; model-authored weather is never trusted.
-    weather_extraction = extract_weather(result.get("messages", []))
+    # Open-Meteo tool payloads; model-authored weather is never trusted. The
+    # request dates restrict the parsed days to the trip period.
+    weather_extraction = extract_weather(result.get("messages", []), request)
     weather = weather_extraction.forecast
 
     notes = list(response.notes)

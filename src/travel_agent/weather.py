@@ -137,13 +137,19 @@ def _daily_days(payload: dict[str, Any]) -> list[DailyWeather]:
     return days
 
 
-def extract_weather(messages: list[Any]) -> WeatherExtraction:
+def extract_weather(
+    messages: list[Any], request: TravelRequest | None = None
+) -> WeatherExtraction:
     """Parse a forecast from the agent's weather tool messages.
 
     Returns a :class:`WeatherExtraction` whose status distinguishes a missing
     call (``not_called``), a tool/integration failure (``failed``), a payload
     with no usable daily data (``empty``), and a usable forecast
     (``available``). The latest usable payload wins.
+
+    When ``request`` is given, the parsed days are restricted to the requested
+    trip period (``departure_date``..``return_date`` inclusive), so entries for
+    other dates are never surfaced as the trip's forecast.
     """
     index = _tool_call_index(messages)
     saw_message = False
@@ -170,6 +176,12 @@ def extract_weather(messages: list[Any]) -> WeatherExtraction:
         saw_payload = True
 
         days = _daily_days(payload)
+        if request is not None:
+            days = [
+                day
+                for day in days
+                if request.departure_date <= day.date <= request.return_date
+            ]
         latitude = _number(payload.get("latitude"))
         longitude = _number(payload.get("longitude"))
         timezone = payload.get("timezone")

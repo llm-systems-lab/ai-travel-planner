@@ -46,6 +46,11 @@ UNKNOWN_ARRIVAL_EARLIEST_MINUTES = 14 * 60
 _MAX_GAP_MINUTES_BY_PACE = {"relaxed": 240, "moderate": 180, "packed": 150}
 _DEFAULT_MAX_GAP_MINUTES = 180
 
+# Title used for a trip date with no usable activities. It is deliberately
+# neutral so an empty day is never presented as an intentionally planned
+# "free"/"exploration" day.
+NO_ACTIVITIES_TITLE = "No activities planned"
+
 # Default meal windows (minutes since midnight). These are scheduling guidance
 # for restaurants, not opening hours — a restaurant is never assumed to be open.
 _MEAL_WINDOWS = {
@@ -388,7 +393,18 @@ def validate_itinerary(
         if day.date not in allowed:
             notes.append(f"Dropped itinerary day {day.date} outside the trip dates.")
             continue
-        by_date[day.date] = day
+        existing = by_date.get(day.date)
+        if existing is None:
+            by_date[day.date] = day
+            continue
+        # Keep exactly one day per trip date; prefer the richer day so activities
+        # are not silently lost to a duplicate.
+        notes.append(
+            f"Dropped a duplicate itinerary day for {day.date}; every trip date "
+            "appears once."
+        )
+        if len(day.activities) > len(existing.activities):
+            by_date[day.date] = day
 
     result: list[ItineraryDay] = []
     max_gap = _max_gap_minutes(request)
@@ -396,7 +412,9 @@ def validate_itinerary(
         planned = by_date.get(trip_date)
         if planned is None:
             notes.append(f"No activities were planned for {trip_date}.")
-            result.append(ItineraryDay(date=trip_date, title="Free day", activities=[]))
+            result.append(
+                ItineraryDay(date=trip_date, title=NO_ACTIVITIES_TITLE, activities=[])
+            )
             continue
 
         activities: list[ItineraryActivity] = []
@@ -458,9 +476,24 @@ def validate_itinerary(
             if _is_restaurant(activity) and activity.meal_period is not None:
                 used_meals.add(activity.meal_period)
 
-        result.append(
-            ItineraryDay(date=planned.date, title=planned.title, activities=activities)
-        )
+        if activities:
+            result.append(
+                ItineraryDay(
+                    date=planned.date, title=planned.title, activities=activities
+                )
+            )
+        else:
+            # No usable activities: keep the date but never present it as an
+            # intentionally planned free day.
+            if planned.activities:
+                notes.append(f"No usable activities remain for {trip_date}.")
+            else:
+                notes.append(f"No activities were planned for {trip_date}.")
+            result.append(
+                ItineraryDay(
+                    date=planned.date, title=NO_ACTIVITIES_TITLE, activities=[]
+                )
+            )
 
     return result, notes, issues
 
@@ -532,8 +565,14 @@ def finalize_itinerary(
             if _is_restaurant(activity) and activity.meal_period is not None:
                 used_meals.add(activity.meal_period)
 
+        if day.activities and not activities:
+            notes.append(f"No activities remain for {day.date} after validation.")
         result.append(
-            ItineraryDay(date=day.date, title=day.title, activities=activities)
+            ItineraryDay(
+                date=day.date,
+                title=day.title if activities else NO_ACTIVITIES_TITLE,
+                activities=activities,
+            )
         )
 
     return result, notes

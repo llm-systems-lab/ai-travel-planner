@@ -364,3 +364,93 @@ def test_format_plan_partial_coverage_shows_only_covered_trip_dates() -> None:
     assert "- 2026-12-15: Slight rain, up to 9 °C" in text
     assert "- 2026-12-16" not in text
     assert "- 2026-12-17" not in text
+
+
+# --- Trip-date handling (request dates, no today fallback, partial coverage) ---
+
+
+def test_extract_weather_restricts_days_to_trip_period() -> None:
+    extraction = extract_weather(
+        _messages(
+            _payload(
+                ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"]
+            )
+        ),
+        _request(),
+    )
+
+    assert extraction.status == STATUS_AVAILABLE
+    assert extraction.forecast is not None
+    assert [day.date for day in extraction.forecast.days] == [
+        date(2026, 12, 15),
+        date(2026, 12, 16),
+        date(2026, 12, 17),
+    ]
+    # Timezone from the destination is preserved.
+    assert extraction.forecast.timezone == "Europe/London"
+
+
+def test_extract_weather_boundary_dates_are_inclusive() -> None:
+    extraction = extract_weather(
+        _messages(_payload(["2026-12-15", "2026-12-17"])), _request()
+    )
+
+    assert extraction.forecast is not None
+    assert [day.date for day in extraction.forecast.days] == [
+        date(2026, 12, 15),
+        date(2026, 12, 17),
+    ]
+
+
+def test_extract_weather_without_request_keeps_provider_days() -> None:
+    # Backward compatible: with no request the raw provider days are preserved.
+    extraction = extract_weather(_messages(_payload(["2026-12-14", "2026-12-15"])))
+
+    assert extraction.forecast is not None
+    assert [day.date for day in extraction.forecast.days] == [
+        date(2026, 12, 14),
+        date(2026, 12, 15),
+    ]
+
+
+def test_extract_weather_no_trip_dates_is_empty_not_today_fallback() -> None:
+    # The provider only returned dates outside the trip period; nothing is
+    # substituted and no unrelated forecast is surfaced.
+    extraction = extract_weather(
+        _messages(_payload(["2026-12-04", "2026-12-05"])), _request()
+    )
+
+    assert extraction.status == STATUS_EMPTY
+    assert extraction.forecast is None
+
+
+def test_weather_notes_unavailable_when_provider_covers_no_trip_dates() -> None:
+    extraction = extract_weather(_messages(_payload(["2026-12-04"])), _request())
+
+    assert weather_notes(extraction, _request()) == [
+        "Weather forecast is not available yet for the selected travel dates."
+    ]
+
+
+def test_weather_notes_partial_when_provider_covers_a_subset() -> None:
+    extraction = extract_weather(
+        _messages(_payload(["2026-12-04", "2026-12-15", "2026-12-16"])), _request()
+    )
+
+    assert extraction.forecast is not None
+    assert [day.date for day in extraction.forecast.days] == [
+        date(2026, 12, 15),
+        date(2026, 12, 16),
+    ]
+    notes = weather_notes(extraction, _request())
+    assert len(notes) == 1
+    assert "2026-12-17" in notes[0]
+    assert "2026-12-04" not in notes[0]
+
+
+def test_destination_prompt_requests_exact_trip_dates() -> None:
+    prompt = nodes._destination_prompt(_request())
+
+    assert "get_weather_forecast" in prompt
+    assert "start_date=2026-12-15" in prompt
+    assert "end_date=2026-12-17" in prompt

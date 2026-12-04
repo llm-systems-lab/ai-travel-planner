@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from datetime import date
 
 import httpx
 import pytest
@@ -64,6 +65,49 @@ async def test_get_forecast_forwards_extra_params() -> None:
 
     assert captured["forecast_days"] == "3"
     assert captured["temperature_unit"] == "fahrenheit"
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_uses_explicit_trip_dates() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return httpx.Response(200, json={"daily": {"time": []}})
+
+    async with make_client(handler) as client:
+        await client.get_forecast(
+            latitude=52.52,
+            longitude=13.41,
+            start_date="2026-12-08",
+            end_date="2026-12-16",
+        )
+
+    assert captured["start_date"] == "2026-12-08"
+    assert captured["end_date"] == "2026-12-16"
+    # The date window replaces forecast_days so the forecast never starts today.
+    assert "forecast_days" not in captured
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_accepts_date_objects() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return httpx.Response(200, json={"daily": {"time": []}})
+
+    async with make_client(handler) as client:
+        await client.get_forecast(
+            latitude=1.0,
+            longitude=2.0,
+            start_date=date(2026, 12, 8),
+            end_date=date(2026, 12, 16),
+        )
+
+    assert captured["start_date"] == "2026-12-08"
+    assert captured["end_date"] == "2026-12-16"
+    assert "forecast_days" not in captured
 
 
 @pytest.mark.asyncio

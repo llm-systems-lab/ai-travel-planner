@@ -6,6 +6,7 @@ See the official documentation:
 - https://open-meteo.com/en/docs
 """
 
+from datetime import date
 from typing import Any
 
 import httpx
@@ -23,6 +24,11 @@ DAILY_VARIABLES = [
     "precipitation_sum",
     "wind_speed_10m_max",
 ]
+
+
+def _iso_date(value: date | str) -> str:
+    """Serialize a ``date`` (or pass through an ISO date string)."""
+    return value.isoformat() if isinstance(value, date) else str(value)
 
 
 class OpenMeteoError(RuntimeError):
@@ -107,6 +113,9 @@ class OpenMeteoClient:
         latitude: float,
         longitude: float,
         forecast_days: int = 7,
+        *,
+        start_date: date | str | None = None,
+        end_date: date | str | None = None,
         **params: Any,
     ) -> dict[str, Any]:
         """Retrieve a daily weather forecast for the given coordinates.
@@ -117,13 +126,22 @@ class OpenMeteoClient:
         timezone set to ``auto``. Additional API parameters (for example
         ``temperature_unit`` or ``wind_speed_unit``) can be passed as keyword
         arguments.
+
+        When both ``start_date`` and ``end_date`` are given they are sent as the
+        explicit ``start_date``/``end_date`` query parameters (instead of
+        ``forecast_days``), so the forecast covers the requested trip period
+        rather than starting from today.
         """
         query: dict[str, Any] = {
             "latitude": latitude,
             "longitude": longitude,
             "daily": ",".join(DAILY_VARIABLES),
-            "forecast_days": forecast_days,
             "timezone": "auto",
         }
+        if start_date is not None and end_date is not None:
+            query["start_date"] = _iso_date(start_date)
+            query["end_date"] = _iso_date(end_date)
+        else:
+            query["forecast_days"] = forecast_days
         query.update(params)
         return await self._get(query)
