@@ -1,10 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useNavigate } from 'react-router-dom'
 
 import { ApiValidationError } from '../../api/client'
-import { createTrip } from '../../api/trips'
+import { streamTrip } from '../../api/stream'
+import type { TripProgressEvent } from '../../api/stream'
 import { useTrip } from '../../state/tripStore'
 
 import { Card } from '@/components/ui/card'
@@ -33,18 +34,32 @@ function TripForm() {
   const { handleSubmit, formState } = form
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [fatalError, setFatalError] = useState<{ message: string } | null>(null)
+  const [progress, setProgress] = useState<TripProgressEvent[]>([])
   const isSubmitting = formState.isSubmitting
+  const abortRef = useRef<AbortController | null>(null)
+
+  // Aborting on unmount closes the server stream instead of leaving it running.
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   async function onSubmit(values: TripFormValues) {
     if (isSubmitting) return
     setSubmitError(null)
     setFatalError(null)
+    setProgress([])
+
+    const controller = new AbortController()
+    abortRef.current = controller
     try {
-      const plan = await createTrip(toTravelRequest(values))
+      const plan = await streamTrip(toTravelRequest(values), {
+        signal: controller.signal,
+        onProgress: (event) =>
+          setProgress((current) => [...current, event]),
+      })
       setFormValues(values)
       setPlan(plan)
       navigate('/results')
     } catch (error) {
+      if (controller.signal.aborted) return
       if (error instanceof ApiValidationError) {
         setSubmitError(describeError(error))
       } else {
@@ -52,6 +67,8 @@ function TripForm() {
         console.error('Trip planning failed:', fatal.detail)
         setFatalError({ message: fatal.message })
       }
+    } finally {
+      abortRef.current = null
     }
   }
 
@@ -75,7 +92,10 @@ function TripForm() {
           <FormFooter isSubmitting={isSubmitting} submitError={submitError} />
         </Card>
         {isSubmitting ? (
-          <TripLoading request={toTravelRequest(form.getValues())} />
+          <TripLoading
+            request={toTravelRequest(form.getValues())}
+            events={progress}
+          />
         ) : null}
       </form>
     </Form>

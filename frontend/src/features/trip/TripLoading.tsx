@@ -3,49 +3,97 @@ import { useEffect } from 'react'
 import { format, parseISO } from 'date-fns'
 import {
   ArrowRight,
+  Bell,
   CalendarDays,
+  Check,
   Clock,
   Hotel,
+  Loader2,
   MapPin,
   PlaneTakeoff,
   Sparkles,
   Users,
+  Wallet,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import { Card } from '@/components/ui/card'
 
+import { TRIP_STAGES } from '../../api/stream'
+import type { TripProgressEvent } from '../../api/stream'
 import type { TravelRequest } from '../../types/api'
 
-const STEPS: { icon: LucideIcon; title: string; description: string }[] = [
-  {
+/** Display metadata for each backend stage. */
+const STAGE_META: Record<
+  string,
+  { icon: LucideIcon; title: string; description: string }
+> = {
+  initializing: {
+    icon: Sparkles,
+    title: 'Preparing your trip',
+    description: 'Validating your request',
+  },
+  transport: {
     icon: PlaneTakeoff,
-    title: 'Finding flights',
-    description: 'Searching available travel options',
+    title: 'Searching flights',
+    description: 'Comparing available travel options',
   },
-  {
-    icon: Hotel,
-    title: 'Finding accommodation',
-    description: 'Comparing hotel options',
-  },
-  {
+  destination: {
     icon: MapPin,
-    title: 'Discovering places',
-    description: 'Exploring attractions and things to do',
+    title: 'Researching the destination',
+    description: 'Exploring attractions and places',
   },
-  {
+  hotel_selection: {
+    icon: Hotel,
+    title: 'Selecting accommodation',
+    description: 'Ranking hotel options',
+  },
+  itinerary: {
     icon: CalendarDays,
     title: 'Building your itinerary',
-    description: 'Putting your travel plan together',
+    description: 'Planning each day of the trip',
   },
-]
+  finalizing: {
+    icon: Wallet,
+    title: 'Assembling your plan',
+    description: 'Calculating costs and final details',
+  },
+  notification: {
+    icon: Bell,
+    title: 'Sending notification',
+    description: 'Delivering your trip by Telegram',
+  },
+}
+
+interface StageState {
+  status: 'pending' | 'active' | 'done'
+  message: string
+}
+
+function stageState(stage: string, events: TripProgressEvent[]): StageState {
+  let status: StageState['status'] = 'pending'
+  let message = ''
+  for (const event of events) {
+    if (event.stage !== stage) continue
+    message = event.message
+    if (event.status === 'completed') status = 'done'
+    else if (status !== 'done') status = 'active'
+  }
+  return { status, message }
+}
 
 function formatTripDate(value: string): string {
   const parsed = parseISO(value)
   return Number.isNaN(parsed.getTime()) ? value : format(parsed, 'MMM d, yyyy')
 }
 
-function TripLoading({ request }: { request: TravelRequest }) {
+function TripLoading({
+  request,
+  events,
+}: {
+  request: TravelRequest
+  events: TripProgressEvent[]
+}) {
   // Lock background scrolling while the overlay is open.
   useEffect(() => {
     const previous = document.body.style.overflow
@@ -58,6 +106,13 @@ function TripLoading({ request }: { request: TravelRequest }) {
   const children = request.children_ages?.length ?? 0
   const travelers = request.adults + children
   const travelerLabel = `${travelers} ${travelers === 1 ? 'traveler' : 'travelers'}`
+
+  // The notification stage only appears when the backend actually runs it.
+  const visibleStages = TRIP_STAGES.filter(
+    (stage) =>
+      stage !== 'notification' ||
+      events.some((event) => event.stage === 'notification'),
+  )
 
   return (
     <div
@@ -102,8 +157,8 @@ function TripLoading({ request }: { request: TravelRequest }) {
             Planning your trip
           </h2>
           <p className="max-w-md text-sm text-muted-foreground">
-            Your personal travel plan is being prepared. We&apos;re searching for
-            the best options and putting everything together.
+            Your personal travel plan is being prepared. Follow the progress
+            below while we search and put everything together.
           </p>
           <div aria-hidden="true" className="flex gap-2">
             {[0, 1, 2].map((dot) => (
@@ -117,32 +172,58 @@ function TripLoading({ request }: { request: TravelRequest }) {
         </div>
 
         <ul className="grid gap-3 sm:grid-cols-2">
-          {STEPS.map(({ icon: Icon, title, description }, index) => (
-            <li
-              key={title}
-              className="flex items-start gap-3 rounded-2xl border border-border/70 bg-white/60 p-3"
-            >
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                <Icon
-                  className="size-4 motion-safe:animate-pulse"
-                  style={{ animationDelay: `${index * 200}ms` }}
-                />
-              </span>
-              <span className="grid gap-0.5">
-                <span className="text-sm font-medium text-foreground">
-                  {title}
+          {visibleStages.map((stage) => {
+            const meta = STAGE_META[stage]
+            if (!meta) return null
+            const { icon: Icon, title, description } = meta
+            const { status, message } = stageState(stage, events)
+            const active = status === 'active'
+            const done = status === 'done'
+            return (
+              <li
+                key={stage}
+                aria-current={active ? 'step' : undefined}
+                className={`flex items-start gap-3 rounded-2xl border p-3 transition ${
+                  active
+                    ? 'border-blue-300 bg-blue-50/40'
+                    : 'border-border/70 bg-white/60'
+                }`}
+              >
+                <span
+                  className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
+                    done
+                      ? 'bg-emerald-50 text-emerald-600'
+                      : active
+                        ? 'bg-blue-100 text-blue-700'
+                        : 'bg-blue-50 text-blue-600'
+                  }`}
+                >
+                  <Icon className={active ? 'size-4' : 'size-4 opacity-90'} />
                 </span>
-                <span className="text-xs text-muted-foreground">
-                  {description}
+                <span className="grid gap-0.5">
+                  <span className="text-sm font-medium text-foreground">
+                    {title}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {message || description}
+                  </span>
                 </span>
-              </span>
-            </li>
-          ))}
+                <span className="ml-auto shrink-0">
+                  {active ? (
+                    <Loader2 className="size-4 motion-safe:animate-spin text-blue-600" />
+                  ) : done ? (
+                    <Check className="size-4 text-emerald-600" />
+                  ) : null}
+                </span>
+              </li>
+            )
+          })}
         </ul>
 
         <footer className="flex items-center justify-center gap-2 text-center text-xs text-muted-foreground">
           <Clock className="size-3.5 shrink-0" />
-          Good trips take a little planning. Please keep this page open.
+          Good trips take a little planning (usually 4&ndash;5 minutes). Please
+          keep this page open.
         </footer>
       </Card>
     </div>

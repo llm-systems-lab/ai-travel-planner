@@ -45,7 +45,20 @@ export default function TripResults({
 
   const selectedFlight = plan.flight_options[selectedFlightIndex] ?? null
   const selectedHotel = plan.hotel_options[selectedHotelIndex] ?? null
-  const hasWeather = Boolean(plan.weather && plan.weather.days.length > 0)
+
+  // Show weather only for dates inside the requested trip period.
+  const tripWeatherDays = plan.weather
+    ? plan.weather.days.filter(
+        (day) =>
+          day.date >= plan.request.departure_date &&
+          day.date <= plan.request.return_date,
+      )
+    : []
+  const weather =
+    plan.weather && tripWeatherDays.length > 0
+      ? { ...plan.weather, days: tripWeatherDays }
+      : null
+  const hasWeather = weather !== null
   const noFlights = plan.flight_options.length === 0
   const noHotels = plan.hotel_options.length === 0
 
@@ -62,7 +75,7 @@ export default function TripResults({
               hotel={selectedHotel}
               request={plan.request}
             />
-            <WeatherSummary weather={plan.weather} />
+            <WeatherSummary weather={weather} />
           </div>
         ) : (
           <CostSummary

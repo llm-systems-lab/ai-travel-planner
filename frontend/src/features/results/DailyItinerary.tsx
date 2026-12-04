@@ -28,7 +28,7 @@ export default function DailyItinerary({
               <span className="text-sm font-semibold text-slate-900">
                 {formatDate(day.date) ?? day.date}
               </span>
-              {day.title ? (
+              {day.title && day.activities.length > 0 ? (
                 <span className="text-sm text-muted-foreground">
                   {day.title}
                 </span>
@@ -87,7 +87,11 @@ export default function DailyItinerary({
                   )
                 })}
               </ol>
-            ) : null}
+            ) : (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {day.title || 'No activities planned for this day.'}
+              </p>
+            )}
           </div>
         ))}
       </div>

@@ -17,6 +17,11 @@ export const TRIP_TIMEOUT_MS = 420_000
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 
+/** The configured backend base URL (no trailing slash), or '' when unset. */
+export function apiBaseUrl(): string {
+  return baseUrl
+}
+
 export class ApiError extends Error {
   readonly status: number | null
   readonly detail: string | null
@@ -94,6 +99,19 @@ function isDetailBody(value: unknown): value is { detail: string } {
   )
 }
 
+/** Normalize a non-OK response body into the appropriate API error. */
+export function errorFromResponse(status: number, text: string): ApiError {
+  const data = text ? safeJson(text) : null
+  if (status === 422 && isValidationBody(data)) {
+    return new ApiValidationError(data.detail)
+  }
+  const detail = isDetailBody(data) ? data.detail : null
+  return new ApiError(detail ?? `Request failed with status ${status}.`, {
+    status,
+    detail,
+  })
+}
+
 /** Perform a JSON request against the backend and normalize its errors. */
 export async function apiRequest<T>(
   path: string,
@@ -140,13 +158,5 @@ export async function apiRequest<T>(
     return data as T
   }
 
-  if (response.status === 422 && isValidationBody(data)) {
-    throw new ApiValidationError(data.detail)
-  }
-
-  const detail = isDetailBody(data) ? data.detail : null
-  throw new ApiError(detail ?? `Request failed with status ${response.status}.`, {
-    status: response.status,
-    detail,
-  })
+  throw errorFromResponse(response.status, text)
 }
