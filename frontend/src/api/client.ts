@@ -7,6 +7,14 @@ import type { ValidationErrorResponse, ValidationIssue } from '../types/api'
  */
 export const DEFAULT_TIMEOUT_MS = 300_000
 
+/**
+ * Timeout for trip generation (`POST /api/v1/trips`). The workflow runs
+ * synchronously for several minutes, so this adds headroom for Render
+ * cold starts and network overhead on top of the ~4.7 minute graph run.
+ * Every other request keeps `DEFAULT_TIMEOUT_MS`.
+ */
+export const TRIP_TIMEOUT_MS = 420_000
+
 const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 
 export class ApiError extends Error {

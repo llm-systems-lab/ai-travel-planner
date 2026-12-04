@@ -7,9 +7,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
-import type { FlightOption, HotelOption } from '../../types/api'
+import type { FlightOption, HotelOption, TravelRequest } from '../../types/api'
 
+import BudgetWarning from './BudgetWarning'
 import SectionCard from './SectionCard'
+import { compareBudget } from './budget'
 import { addAmounts, formatMoney } from './format'
 
 const COST_TOOLTIP =
@@ -19,10 +21,12 @@ export default function CostSummary({
   currency,
   flight,
   hotel,
+  request,
 }: {
   currency: string
   flight: FlightOption | null
   hotel: HotelOption | null
+  request: TravelRequest
 }) {
   const flightCost = flight ? formatMoney(flight.price, flight.currency) : null
   const hotelCost = hotel ? formatMoney(hotel.price_total, hotel.currency) : null
@@ -39,6 +43,20 @@ export default function CostSummary({
   const total = totalAmount
     ? formatMoney(totalAmount, flight?.currency ?? currency)
     : null
+
+  let estimateHint = 'Estimate for your selected flight and hotel.'
+  if (!total) {
+    if (flight && hotel) {
+      estimateHint =
+        hotel.price_total === null
+          ? 'Combined estimate unavailable: the selected hotel has no price.'
+          : 'Combined estimate unavailable: the selected flight and hotel are not priced in the same currency.'
+    } else {
+      estimateHint = 'Select a flight and a hotel to see a combined estimate.'
+    }
+  }
+
+  const budget = compareBudget(flight, hotel, request)
 
   return (
     <SectionCard
@@ -75,9 +93,7 @@ export default function CostSummary({
           >
             {total ?? 'Unavailable'}
           </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Estimate for your selected flight and hotel.
-          </p>
+          <p className="mt-1 text-xs text-muted-foreground">{estimateHint}</p>
         </div>
 
         {flightCost || hotelCost ? (
@@ -101,6 +117,8 @@ export default function CostSummary({
           </div>
         ) : null}
       </div>
+
+      {budget && !budget.withinBudget ? <BudgetWarning {...budget} /> : null}
     </SectionCard>
   )
 }

@@ -1,0 +1,125 @@
+import type { ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
+
+import { EMPTY_TRIP_FORM } from '../features/trip/schema'
+import type { TripFormValues } from '../features/trip/schema'
+import type { TravelPlan } from '../types/api'
+
+const SESSION_KEY = 'ai-travel-planner:trip-session'
+
+interface TripSession {
+  /** The generated plan, or null when none has been produced yet. */
+  plan: TravelPlan | null
+  /** User-selected flight index (null = fall back to the AI recommendation). */
+  flightIndex: number | null
+  /** User-selected hotel index (null = fall back to the AI recommendation). */
+  hotelIndex: number | null
+  /** Last submitted form values, kept so the form repopulates on return. */
+  formValues: TripFormValues
+}
+
+interface TripContextValue extends TripSession {
+  setPlan: (plan: TravelPlan) => void
+  setFlightIndex: (index: number) => void
+  setHotelIndex: (index: number) => void
+  setFormValues: (values: TripFormValues) => void
+}
+
+const TripContext = createContext<TripContextValue | null>(null)
+
+const EMPTY_SESSION: TripSession = {
+  plan: null,
+  flightIndex: null,
+  hotelIndex: null,
+  formValues: EMPTY_TRIP_FORM,
+}
+
+function storage(): Storage | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+function loadSession(): TripSession {
+  const store = storage()
+  if (!store) return EMPTY_SESSION
+  try {
+    const raw = store.getItem(SESSION_KEY)
+    if (!raw) return EMPTY_SESSION
+    const parsed = JSON.parse(raw) as Partial<TripSession>
+    return {
+      plan: parsed.plan ?? null,
+      flightIndex: parsed.flightIndex ?? null,
+      hotelIndex: parsed.hotelIndex ?? null,
+      formValues: parsed.formValues ?? EMPTY_TRIP_FORM,
+    }
+  } catch {
+    return EMPTY_SESSION
+  }
+}
+
+/**
+ * Holds the generated plan, the flight/hotel selections and the last submitted
+ * form values so the form and results routes can share them. State is mirrored
+ * to sessionStorage so a refresh on either route keeps the current trip; no
+ * backend or permanent storage is involved.
+ */
+export function TripProvider({ children }: { children: ReactNode }) {
+  const [session, setSession] = useState<TripSession>(loadSession)
+
+  useEffect(() => {
+    const store = storage()
+    if (!store) return
+    try {
+      store.setItem(SESSION_KEY, JSON.stringify(session))
+    } catch {
+      // Ignore quota/availability errors; state is still kept in memory.
+    }
+  }, [session])
+
+  const setPlan = useCallback((plan: TravelPlan) => {
+    setSession((current) => ({
+      ...current,
+      plan,
+      flightIndex: null,
+      hotelIndex: null,
+    }))
+  }, [])
+
+  const setFlightIndex = useCallback((flightIndex: number) => {
+    setSession((current) => ({ ...current, flightIndex }))
+  }, [])
+
+  const setHotelIndex = useCallback((hotelIndex: number) => {
+    setSession((current) => ({ ...current, hotelIndex }))
+  }, [])
+
+  const setFormValues = useCallback((formValues: TripFormValues) => {
+    setSession((current) => ({ ...current, formValues }))
+  }, [])
+
+  const value = useMemo<TripContextValue>(
+    () => ({ ...session, setPlan, setFlightIndex, setHotelIndex, setFormValues }),
+    [session, setPlan, setFlightIndex, setHotelIndex, setFormValues],
+  )
+
+  return <TripContext.Provider value={value}>{children}</TripContext.Provider>
+}
+
+export function useTrip(): TripContextValue {
+  const context = useContext(TripContext)
+  if (!context) {
+    throw new Error('useTrip must be used within a TripProvider')
+  }
+  return context
+}

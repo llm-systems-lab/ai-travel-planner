@@ -22,7 +22,12 @@ import {
 
 import heroImage from "@/assets/santorini-sunset.png";
 
+import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+
+import NoResultsState from "./features/results/NoResultsState";
+import TripResults from "./features/results/TripResults";
 import TripForm from "./features/trip/TripForm";
+import { useTrip } from "./state/tripStore";
 
 const HERO_IMAGE = heroImage;
 
@@ -70,7 +75,7 @@ const TECH_STACK = [
   "TypeScript",
 ];
 
-function App() {
+function HomePage() {
   return (
     <div className="relative min-h-screen overflow-x-clip bg-[#f1f6fd] text-foreground">
       <section className="relative">
@@ -225,6 +230,27 @@ function App() {
         <TripForm />
       </main>
     </div>
+  );
+}
+
+function ResultsPage() {
+  const { plan } = useTrip();
+  const navigate = useNavigate();
+
+  if (!plan) {
+    return <NoResultsState onPlanAnother={() => navigate("/")} />;
+  }
+
+  return <TripResults plan={plan} onPlanAnother={() => navigate("/")} />;
+}
+
+function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<HomePage />} />
+      <Route path="/results" element={<ResultsPage />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }
 

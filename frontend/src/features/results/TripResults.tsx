@@ -1,9 +1,9 @@
-import { useState } from 'react'
-
 import type { FlightOption, HotelOption, TravelPlan } from '../../types/api'
+import { useTrip } from '../../state/tripStore'
 
 import CostSummary from './CostSummary'
 import DailyItinerary from './DailyItinerary'
+import EmptySearchNotice from './EmptySearchNotice'
 import FlightsSection from './FlightsSection'
 import HotelsSection from './HotelsSection'
 import PlacesGrid from './PlacesGrid'
@@ -25,6 +25,8 @@ export default function TripResults({
   plan: TravelPlan
   onPlanAnother: () => void
 }) {
+  const { flightIndex, hotelIndex, setFlightIndex, setHotelIndex } = useTrip()
+
   const recommendedFlightIndex = indexOfByKey(
     plan.flight_options,
     flightKey,
@@ -36,16 +38,16 @@ export default function TripResults({
     plan.selected_hotel,
   )
 
-  const [flightIndex, setFlightIndex] = useState(
-    recommendedFlightIndex >= 0 ? recommendedFlightIndex : 0,
-  )
-  const [hotelIndex, setHotelIndex] = useState(
-    recommendedHotelIndex >= 0 ? recommendedHotelIndex : 0,
-  )
+  const selectedFlightIndex =
+    flightIndex ?? (recommendedFlightIndex >= 0 ? recommendedFlightIndex : 0)
+  const selectedHotelIndex =
+    hotelIndex ?? (recommendedHotelIndex >= 0 ? recommendedHotelIndex : 0)
 
-  const selectedFlight = plan.flight_options[flightIndex] ?? null
-  const selectedHotel = plan.hotel_options[hotelIndex] ?? null
+  const selectedFlight = plan.flight_options[selectedFlightIndex] ?? null
+  const selectedHotel = plan.hotel_options[selectedHotelIndex] ?? null
   const hasWeather = Boolean(plan.weather && plan.weather.days.length > 0)
+  const noFlights = plan.flight_options.length === 0
+  const noHotels = plan.hotel_options.length === 0
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto overscroll-contain bg-[#f1f6fd] text-foreground">
@@ -58,6 +60,7 @@ export default function TripResults({
               currency={plan.currency}
               flight={selectedFlight}
               hotel={selectedHotel}
+              request={plan.request}
             />
             <WeatherSummary weather={plan.weather} />
           </div>
@@ -66,22 +69,37 @@ export default function TripResults({
             currency={plan.currency}
             flight={selectedFlight}
             hotel={selectedHotel}
+            request={plan.request}
           />
         )}
 
-        <FlightsSection
-          options={plan.flight_options}
-          selectedIndex={flightIndex}
-          recommendedIndex={recommendedFlightIndex}
-          onSelect={setFlightIndex}
-        />
+        {noFlights && noHotels ? (
+          <EmptySearchNotice kind="both" notes={plan.notes} />
+        ) : (
+          <>
+            {noFlights ? (
+              <EmptySearchNotice kind="flights" notes={plan.notes} />
+            ) : (
+              <FlightsSection
+                options={plan.flight_options}
+                selectedIndex={selectedFlightIndex}
+                recommendedIndex={recommendedFlightIndex}
+                onSelect={setFlightIndex}
+              />
+            )}
 
-        <HotelsSection
-          options={plan.hotel_options}
-          selectedIndex={hotelIndex}
-          recommendedIndex={recommendedHotelIndex}
-          onSelect={setHotelIndex}
-        />
+            {noHotels ? (
+              <EmptySearchNotice kind="hotels" notes={plan.notes} />
+            ) : (
+              <HotelsSection
+                options={plan.hotel_options}
+                selectedIndex={selectedHotelIndex}
+                recommendedIndex={recommendedHotelIndex}
+                onSelect={setHotelIndex}
+              />
+            )}
+          </>
+        )}
 
         <DailyItinerary days={plan.itinerary} currency={plan.currency} />
         <PlacesGrid places={plan.places} />
