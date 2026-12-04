@@ -38,3 +38,14 @@ def test_cors_does_not_allow_unconfigured_origin() -> None:
     )
 
     assert "access-control-allow-origin" not in response.headers
+
+
+def test_cors_preflight_allows_the_stream_endpoint() -> None:
+    origin = _configured_origins()[0]
+
+    response = client.options(
+        "/api/v1/trips/stream", headers={"Origin": origin, **_PREFLIGHT_HEADERS}
+    )
+
+    assert response.status_code in (200, 204)
+    assert response.headers["access-control-allow-origin"] == origin

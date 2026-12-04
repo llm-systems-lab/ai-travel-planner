@@ -32,6 +32,7 @@ parses provider responses, validates results, and enforces the trip budget.
 - [Environment variables and API keys](#environment-variables-and-api-keys)
 - [Local installation and startup](#local-installation-and-startup)
 - [Using the agent through Swagger (`/docs`)](#using-the-agent-through-swagger-docs)
+- [Generation Time](#generation-time)
 - [Telegram notifications](#telegram-notifications)
 - [Running the workflow directly from Python](#running-the-workflow-directly-from-python)
 - [Deploying on Render](#deploying-on-render)
@@ -467,6 +468,14 @@ Key points:
   `return_date` not later than `departure_date`, trip longer than 90 days, and so on).
 - `502 Bad Gateway` — the workflow raised an error or produced no usable plan. Internal
   details are not exposed.
+
+## Generation Time
+
+Trip planning typically takes around **4–5 minutes** from submission to result.
+
+The project uses free-tier LLM models and free API services. Model response times, API rate
+limits, provider latency, and cold starts can all affect execution time, so the actual
+generation time may vary.
 
 ## Telegram notifications
 

@@ -89,6 +89,13 @@ def test_system_prompt_covers_unknown_flight_times() -> None:
     assert "airport transfer times" in lowered
 
 
+def test_system_prompt_requires_full_date_coverage() -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "exactly one day for every trip date" in lowered
+    assert "never omit a date" in lowered
+    assert "free, rest or exploration day" in lowered
+
+
 def test_itinerary_response_model_shape() -> None:
     response = ItineraryResponse(
         days=[ItineraryDay(date="2026-12-15", title="Arrival")]

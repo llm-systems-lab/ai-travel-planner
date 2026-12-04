@@ -4,7 +4,9 @@ import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 
+from travel_agent.api.streaming import stream_progress
 from travel_agent.graph import graph as compiled_graph
 from travel_agent.schemas import TravelPlan, TravelRequest
 from travel_agent.state import create_initial_state
@@ -57,5 +59,30 @@ async def create_trip(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=PLANNING_FAILED_DETAIL,
-        )
+        ) from None
     return plan
+
+
+@router.post("/trips/stream")
+async def stream_trip(
+    request: TravelRequest,
+    workflow: Annotated[Any, Depends(get_graph)],
+) -> StreamingResponse:
+    """Stream trip planning progress as Server-Sent Events.
+
+    Accepts the same body as ``POST /api/v1/trips`` and runs the identical
+    workflow once, emitting ``progress`` events from real LangGraph node
+    lifecycle events, then a ``completed`` event with the flat ``TravelPlan`` (or
+    an ``error`` event on failure). The non-streaming endpoint is unchanged.
+    """
+    state = create_initial_state(request)
+    config = run_config()
+    return StreamingResponse(
+        stream_progress(workflow, state, config),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )

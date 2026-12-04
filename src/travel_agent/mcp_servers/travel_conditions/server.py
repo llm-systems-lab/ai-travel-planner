@@ -10,6 +10,7 @@ Run with stdio transport::
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -56,25 +57,99 @@ def _prune_forecast(response: Any) -> Any:
     return pruned
 
 
+def _parse_window(start_date: Any, end_date: Any) -> tuple[date, date] | None:
+    """Parse an inclusive ISO date window, or ``None`` when it is unusable."""
+    if start_date is None or end_date is None:
+        return None
+    try:
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+    except (TypeError, ValueError):
+        return None
+    if start > end:
+        return None
+    return start, end
+
+
+def _is_out_of_range(exc: OpenMeteoError) -> bool:
+    """True when the provider rejected the dates as outside its forecast range."""
+    message = str(exc).lower()
+    return "out of allowed range" in message or "out of range" in message
+
+
+def _filter_daily_window(payload: Any, start: date, end: date) -> Any:
+    """Keep only the daily entries whose date falls within ``[start, end]``."""
+    if not isinstance(payload, dict):
+        return payload
+    daily = payload.get("daily")
+    if not isinstance(daily, dict):
+        return payload
+    times = daily.get("time")
+    if not isinstance(times, list):
+        return payload
+
+    keep: list[bool] = []
+    for raw in times:
+        try:
+            day = date.fromisoformat(raw)
+        except (TypeError, ValueError):
+            keep.append(False)
+            continue
+        keep.append(start <= day <= end)
+
+    filtered: dict[str, Any] = {}
+    for key, series in daily.items():
+        if isinstance(series, list) and len(series) == len(keep):
+            filtered[key] = [
+                value
+                for value, in_window in zip(series, keep, strict=True)
+                if in_window
+            ]
+        else:
+            filtered[key] = series
+    return {**payload, "daily": filtered}
+
+
 @server.tool()
 async def get_weather_forecast(
     ctx: Context[OpenMeteoClient],
     latitude: float,
     longitude: float,
+    start_date: str | None = None,
+    end_date: str | None = None,
     forecast_days: int = 7,
 ) -> dict[str, Any]:
     """Retrieve a daily weather forecast for the given coordinates.
 
-    ``forecast_days`` is the number of forecast days (Open-Meteo supports
-    1-16). Returns the daily weather information consumed downstream (weather
-    code, temperatures, precipitation and wind), the coordinates and timezone.
+    When ``start_date`` and ``end_date`` (ISO ``YYYY-MM-DD``) are provided the
+    forecast is requested for exactly that trip period and the returned days are
+    filtered to it, so the result never starts from today by accident.
+
+    ``forecast_days`` (Open-Meteo supports 1-16) is only used when no date window
+    is given. Open-Meteo's forecast has a finite horizon: dates outside it yield
+    no days (``{"daily": {"time": []}}``) rather than a fallback to today.
     """
     client = _client(ctx)
+    window = _parse_window(start_date, end_date)
     try:
-        response = await client.get_forecast(latitude, longitude, forecast_days)
+        if window is None:
+            response = await client.get_forecast(latitude, longitude, forecast_days)
+        else:
+            start, end = window
+            response = await client.get_forecast(
+                latitude, longitude, start_date=start, end_date=end
+            )
     except OpenMeteoError as exc:
+        if window is not None and _is_out_of_range(exc):
+            # The requested dates are outside Open-Meteo's forecast horizon:
+            # report no days for them instead of substituting today's forecast.
+            return {"daily": {"time": []}}
         raise RuntimeError(f"Weather forecast request failed: {exc}") from exc
-    return _prune_forecast(response)
+    pruned = _prune_forecast(response)
+    if window is not None:
+        start, end = window
+        pruned = _filter_daily_window(pruned, start, end)
+    return pruned
 
 
 def main() -> None:

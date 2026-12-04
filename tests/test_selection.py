@@ -68,7 +68,8 @@ def make_hotel(
     *,
     name: str,
     price_total: str | None = None,
-    currency: str = "EUR",
+    price_per_night: str | None = None,
+    currency: str | None = "EUR",
     rating: float | None = None,
     hotel_class: int | None = None,
     review_count: int | None = None,
@@ -76,6 +77,7 @@ def make_hotel(
     return HotelOption(
         name=name,
         price_total=None if price_total is None else Decimal(price_total),
+        price_per_night=(None if price_per_night is None else Decimal(price_per_night)),
         currency=currency,
         rating=rating,
         hotel_class=hotel_class,
@@ -341,3 +343,204 @@ def test_estimate_total_cost_without_selection_is_unavailable() -> None:
     }
 
     assert nodes._estimate_total_cost(state) is None
+
+
+# --- Hotel affordability filtered by the remaining trip budget -------------
+
+
+def round_trip(price: str) -> FlightOption:
+    return make_flight(price=price, round_trip=True)
+
+
+def test_hotels_below_remaining_budget_are_kept() -> None:
+    flight = round_trip("200")  # budget 500 -> remaining 300
+    below = make_hotel(name="Below", price_total="100", rating=4.0)
+    at = make_hotel(name="At", price_total="300", rating=3.0)
+
+    selection = select_transport_options(
+        [flight], [below, at], make_request(total_budget=500.0)
+    )
+
+    assert {hotel.name for hotel in selection.hotels} == {"Below", "At"}
+    assert selection.selected_hotel in selection.hotels
+
+
+def test_hotel_exactly_at_remaining_budget_is_kept() -> None:
+    flight = round_trip("200")
+    hotel = make_hotel(name="Exact", price_total="300")
+
+    selection = select_transport_options(
+        [flight], [hotel], make_request(total_budget=500.0)
+    )
+
+    assert selection.hotels == [hotel]
+    assert selection.selected_hotel is hotel
+
+
+def test_hotel_above_remaining_budget_is_excluded() -> None:
+    flight = round_trip("200")
+    within = make_hotel(name="Within", price_total="250")
+    over = make_hotel(name="Over", price_total="301")
+
+    selection = select_transport_options(
+        [flight], [within, over], make_request(total_budget=500.0)
+    )
+
+    names = [hotel.name for hotel in selection.hotels]
+    assert "Within" in names
+    assert "Over" not in names
+
+
+def test_flight_exceeding_budget_keeps_cheapest_fallback_and_warns() -> None:
+    flight = round_trip("600")  # budget 500 -> remaining -100
+    cheap = make_hotel(name="Cheap", price_total="50")
+    pricey = make_hotel(name="Pricey", price_total="100")
+
+    selection = select_transport_options(
+        [flight], [cheap, pricey], make_request(total_budget=500.0)
+    )
+
+    assert selection.hotels == [cheap]
+    assert selection.selected_hotel is cheap
+    assert any("remaining budget" in note for note in selection.notes)
+    assert any("cheapest available hotel" in note for note in selection.notes)
+
+
+def test_uncomparable_flight_price_leaves_hotels_unfiltered() -> None:
+    flight = make_flight(price="100", currency="USD")
+    hotels = [
+        make_hotel(name="A", price_total="100"),
+        make_hotel(name="B", price_total="900"),
+    ]
+
+    selection = select_transport_options(
+        [flight], hotels, make_request(currency="EUR", total_budget=500.0)
+    )
+
+    # No comparable flight price -> the remaining budget is unknown -> no filter.
+    assert {hotel.name for hotel in selection.hotels} == {"A", "B"}
+    assert selection.selected_flight is None
+    assert any("could not be enforced" in note for note in selection.notes)
+
+
+def test_one_way_priced_flight_does_not_filter_a_round_trip() -> None:
+    # Round-trip request, but the flight has no return leg: its price is not a
+    # complete round-trip price, so the remaining budget is unknown.
+    flight = make_flight(price="200", round_trip=False)
+    hotels = [
+        make_hotel(name="A", price_total="100"),
+        make_hotel(name="B", price_total="900"),
+    ]
+
+    selection = select_transport_options(
+        [flight], hotels, make_request(total_budget=250.0)
+    )
+
+    assert {hotel.name for hotel in selection.hotels} == {"A", "B"}
+
+
+def test_hotels_with_other_or_unknown_currency_are_not_compared() -> None:
+    flight = round_trip("100")  # budget 500 -> remaining 400
+    eur = make_hotel(name="EUR", price_total="300")
+    usd = make_hotel(name="USD", price_total="50", currency="USD")
+    unknown = make_hotel(name="Unknown", price_total="50", currency=None)
+
+    selection = select_transport_options(
+        [flight], [eur, usd, unknown], make_request(total_budget=500.0)
+    )
+
+    names = [hotel.name for hotel in selection.hotels]
+    assert names == ["EUR"]
+    assert "USD" not in names
+    assert "Unknown" not in names
+
+
+def test_total_stay_price_is_used_not_nightly_price() -> None:
+    flight = round_trip("200")  # budget 500 -> remaining 300
+    high_total = make_hotel(
+        name="HighTotal", price_total="400", price_per_night="50", rating=5.0
+    )
+    within = make_hotel(
+        name="Within", price_total="250", price_per_night="80", rating=3.0
+    )
+
+    selection = select_transport_options(
+        [flight], [high_total, within], make_request(total_budget=500.0)
+    )
+
+    names = [hotel.name for hotel in selection.hotels]
+    # HighTotal's nightly rate (50) fits, but its total stay price (400) does not.
+    assert "Within" in names
+    assert "HighTotal" not in names
+
+
+def test_selected_hotel_always_matches_hotel_options() -> None:
+    flight = round_trip("200")
+    hotels = [
+        make_hotel(name="A", price_total="100"),
+        make_hotel(name="B", price_total="900"),
+        make_hotel(name="C", price_total="250"),
+    ]
+
+    for budget in (500.0, 250.0, 100.0):
+        selection = select_transport_options(
+            [flight], hotels, make_request(total_budget=budget)
+        )
+        assert selection.selected_hotel is not None
+        assert selection.selected_hotel in selection.hotels
+
+
+@pytest.mark.asyncio
+async def test_rank_hotels_node_filters_by_remaining_budget() -> None:
+    flight = round_trip("200")
+    within = make_hotel(name="Within", price_total="250", rating=4.0)
+    over = make_hotel(name="Over", price_total="400", rating=5.0)
+
+    update = await nodes.rank_hotels(
+        _state(budget=500.0, flight=flight, hotels=[within, over])
+    )
+
+    names = [hotel.name for hotel in update["hotel_options"]]
+    assert "Within" in names
+    assert "Over" not in names
+    assert update["selected_hotel"] in update["hotel_options"]
+
+
+# --- Confirmed price semantics (round-trip completeness, total vs nightly) ---
+
+
+def test_round_trip_with_return_is_trusted_for_remaining_budget() -> None:
+    # round_trip=True -> has_return=True -> the price is a complete round-trip
+    # price and is deducted from the budget.
+    flight = make_flight(price="200", round_trip=True)
+    within = make_hotel(name="Within", price_total="300")
+    over = make_hotel(name="Over", price_total="400")
+
+    selection = select_transport_options(
+        [flight], [within, over], make_request(total_budget=500.0)
+    )
+
+    # remaining = 500 - 200 = 300.
+    names = [hotel.name for hotel in selection.hotels]
+    assert "Within" in names
+    assert "Over" not in names
+
+
+def test_fallback_uses_total_price_not_nightly_price() -> None:
+    flight = round_trip("200")  # budget 250 -> remaining 50
+    # cheap per night (5) but expensive in total (100)
+    per_night_cheap = make_hotel(
+        name="PerNightCheap", price_total="100", price_per_night="5"
+    )
+    # cheapest by total stay price
+    total_cheap = make_hotel(name="TotalCheap", price_total="60", price_per_night="100")
+
+    selection = select_transport_options(
+        [flight], [per_night_cheap, total_cheap], make_request(total_budget=250.0)
+    )
+
+    # No hotel fits the remaining 50; the fallback is the cheapest by total
+    # price (60), not the cheapest nightly rate (5).
+    assert selection.hotels == [total_cheap]
+    assert selection.selected_hotel is total_cheap
+    assert any("cheapest available hotel" in note for note in selection.notes)

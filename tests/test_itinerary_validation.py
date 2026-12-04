@@ -2,7 +2,12 @@
 
 from datetime import date, datetime
 
-from travel_agent.itinerary import finalize_itinerary, validate_itinerary
+from travel_agent.graph import nodes
+from travel_agent.itinerary import (
+    NO_ACTIVITIES_TITLE,
+    finalize_itinerary,
+    validate_itinerary,
+)
 from travel_agent.schemas import (
     FlightOption,
     ItineraryActivity,
@@ -1131,3 +1136,196 @@ def test_round_trip_without_return_departure_is_conservative() -> None:
     _, _, issues = validate_itinerary(days, make_request(), [option])
 
     assert any("kept free" in issue for issue in issues)
+
+
+# --- Trip-date coverage and honest empty days ------------------------------
+
+
+def test_validate_covers_every_trip_date_once_in_order() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[activity("B", time="09:00", end_time="10:00")],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[activity("A", time="15:00", end_time="16:00")],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("C", time="09:00", end_time="10:00")],
+        ),
+    ]
+
+    validated, notes, _ = validate_itinerary(days, make_request())
+
+    assert [day.date for day in validated] == [
+        date(2026, 12, 15),
+        date(2026, 12, 16),
+        date(2026, 12, 17),
+    ]
+    assert [day.title for day in validated] == ["Arrival", "Day 2", "Departure"]
+    assert [a.name for day in validated for a in day.activities] == ["A", "B", "C"]
+    assert not any("No activities were planned" in note for note in notes)
+
+
+def test_validate_missing_dates_are_kept_and_not_labelled_free() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[activity("Museum", time="09:00", end_time="10:00")],
+        )
+    ]
+
+    validated, notes, _ = validate_itinerary(days, make_request())
+
+    assert [day.date for day in validated] == [
+        date(2026, 12, 15),
+        date(2026, 12, 16),
+        date(2026, 12, 17),
+    ]
+    empty_days = [day for day in validated if not day.activities]
+    assert {day.date for day in empty_days} == {date(2026, 12, 15), date(2026, 12, 17)}
+    # Empty days are represented neutrally, never as a planned free day.
+    assert all(day.title == NO_ACTIVITIES_TITLE for day in empty_days)
+    titles = " ".join(day.title for day in validated).lower()
+    assert "free" not in titles and "exploration" not in titles
+    assert sum("No activities were planned" in note for note in notes) == 2
+
+
+def test_validate_duplicate_dates_collapse_to_one_keeping_richest() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Thin",
+            activities=[activity("A1", time="09:00", end_time="10:00")],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Rich",
+            activities=[
+                activity("B1", time="11:00", end_time="12:00"),
+                activity("B2", time="13:00", end_time="14:00"),
+            ],
+        ),
+    ]
+
+    validated, notes, _ = validate_itinerary(days, make_request())
+
+    same_date_days = [day for day in validated if day.date == date(2026, 12, 16)]
+    assert len(same_date_days) == 1
+    assert [a.name for a in same_date_days[0].activities] == ["B1", "B2"]
+    assert sum("duplicate" in note for note in notes) == 1
+
+
+def test_validate_drops_activities_outside_the_trip_period() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 17),
+            title="Departure",
+            activities=[activity("InRange", time="09:00", end_time="10:00")],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 20),
+            title="Extra",
+            activities=[activity("OutOfRange", time="09:00", end_time="10:00")],
+        ),
+    ]
+
+    validated, notes, _ = validate_itinerary(days, make_request())
+
+    assert all(day.date != date(2026, 12, 20) for day in validated)
+    assert "OutOfRange" not in [a.name for day in validated for a in day.activities]
+    assert any("outside the trip" in note for note in notes)
+
+
+def test_validate_empty_planned_day_is_not_labelled_free_exploration() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16), title="Free Exploration Day", activities=[]
+        )
+    ]
+
+    validated, notes, _ = validate_itinerary(days, make_request())
+
+    day = next(day for day in validated if day.date == date(2026, 12, 16))
+    assert day.activities == []
+    assert day.title == NO_ACTIVITIES_TITLE
+    assert any("No activities were planned" in note for note in notes)
+
+
+def test_finalize_relabels_day_left_empty() -> None:
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Free Exploration Day",
+            activities=[activity("Mystery", time="09:00")],  # invalid: no end time
+        )
+    ]
+
+    finalized, notes = finalize_itinerary(days, make_request())
+
+    day = next(day for day in finalized if day.date == date(2026, 12, 16))
+    assert day.activities == []
+    assert day.title == NO_ACTIVITIES_TITLE
+    assert any("No activities remain" in note for note in notes)
+
+
+def test_validate_crosses_month_and_year_boundary() -> None:
+    request = TravelRequest(
+        origin="Warsaw, Poland",
+        destination="London, United Kingdom",
+        departure_date=date(2026, 12, 30),
+        return_date=date(2027, 1, 2),
+        adults=1,
+    )
+
+    validated, _, _ = validate_itinerary([], request)
+
+    assert [day.date for day in validated] == [
+        date(2026, 12, 30),
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+        date(2027, 1, 2),
+    ]
+
+
+def test_final_plan_preserves_all_dates_and_activities() -> None:
+    request = make_request()
+    days = [
+        ItineraryDay(
+            date=date(2026, 12, 15),
+            title="Arrival",
+            activities=[activity("A", time="15:00", end_time="16:00")],
+        ),
+        ItineraryDay(
+            date=date(2026, 12, 16),
+            title="Day 2",
+            activities=[activity("B", time="09:00", end_time="10:00")],
+        ),
+        # 2026-12-17 omitted by the model.
+    ]
+
+    validated, _, _ = validate_itinerary(days, request)
+    finalized, _ = finalize_itinerary(validated, request)
+    state = {
+        "request": request,
+        "itinerary": finalized,
+        "flight_options": [],
+        "hotel_options": [],
+        "places": [],
+        "notes": [],
+    }
+
+    plan = nodes.build_travel_plan(state)
+
+    assert [day.date for day in plan.itinerary] == [
+        date(2026, 12, 15),
+        date(2026, 12, 16),
+        date(2026, 12, 17),
+    ]
+    assert [a.name for day in plan.itinerary for a in day.activities] == ["A", "B"]
