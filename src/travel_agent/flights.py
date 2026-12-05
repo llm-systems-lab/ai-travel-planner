@@ -3,7 +3,10 @@
 Flights are parsed from the raw provider payloads rather than model output, so
 round-trip results, stops, prices and timestamps are preserved faithfully. The
 Travel Search MCP tool performs the round-trip continuation request and attaches
-the first return option as ``return_option`` plus a ``return_status``.
+every return option it fetched as ``return_options`` (the first also as the
+legacy ``return_option``) plus a ``return_status``. Each return option is paired
+with the outbound that carried its ``departure_token``, using the return option's
+own price as the full round-trip cost.
 """
 
 import re
@@ -161,13 +164,19 @@ def _direction(option: Any) -> dict[str, Any] | None:
     }
 
 
-def _build_option(option: Any, currency: str) -> FlightOption | None:
+def _build_option(
+    option: Any, currency: str, *, price: int | float | None = None
+) -> FlightOption | None:
     outbound = _direction(option)
     if outbound is None or not isinstance(option, dict):
         return None
 
-    price = option.get("price")
-    if isinstance(price, bool) or not isinstance(price, (int, float)) or price < 0:
+    raw_price = price if price is not None else option.get("price")
+    if (
+        isinstance(raw_price, bool)
+        or not isinstance(raw_price, (int, float))
+        or raw_price < 0
+    ):
         return None
 
     return_option = option.get("return_option")
@@ -183,7 +192,7 @@ def _build_option(option: Any, currency: str) -> FlightOption | None:
             arrival_at=outbound["arrival_at"],
             duration_minutes=outbound["duration_minutes"],
             stops=outbound["stops"],
-            price=Decimal(str(price)),
+            price=Decimal(str(raw_price)),
             currency=currency,
             return_airline=return_leg["airline"] if return_leg else None,
             return_flight_number=return_leg["flight_number"] if return_leg else None,
@@ -216,6 +225,30 @@ def _options(payload: dict[str, Any]) -> list[Any] | None:
     if isinstance(other, list):
         options.extend(other)
     return options
+
+
+def _valid_price(value: Any) -> int | float | None:
+    """Return a non-negative numeric price unchanged, or ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0:
+        return None
+    return value
+
+
+def _top_level_returns(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the round-trip return options from the MCP tool payload.
+
+    Prefers the multi-option ``return_options`` list and falls back to the legacy
+    single ``return_option`` for backward compatibility.
+    """
+    raw = payload.get("return_options")
+    if isinstance(raw, list):
+        returns = [item for item in raw if isinstance(item, dict)]
+        if returns:
+            return returns
+    single = payload.get("return_option")
+    return [single] if isinstance(single, dict) else []
 
 
 def _continuation_index(options: list[Any]) -> int | None:
@@ -310,28 +343,54 @@ def extract_flights(messages: list[Any], fallback_currency: str) -> FlightExtrac
         )
 
         currency = _resolve_currency(payload, fallback_currency)
-        # The MCP tool stores the continuation result at the top level; attach it
-        # only to the outbound option whose departure_token drove that request.
-        top_level_return = payload.get("return_option")
+        # The MCP tool stores the continuation result at the top level: every
+        # return option it fetched for the outbound that carried the
+        # departure_token. Attach each return only to that outbound so every
+        # option keeps both directions and its own full round-trip price. An
+        # outbound may instead carry its own single ``return_option``.
+        top_level_returns = _top_level_returns(payload)
         continuation_index = (
-            _continuation_index(options) if isinstance(top_level_return, dict) else None
+            _continuation_index(options) if top_level_returns else None
         )
         for position, option in enumerate(options):
-            candidate = option
-            if position == continuation_index and isinstance(option, dict):
-                candidate = {**option, "return_option": top_level_return}
-            flight = _build_option(candidate, currency)
-            if flight is None:
+            if not isinstance(option, dict):
                 continue
-            # Never present an outbound-only option as a complete round trip: a
-            # single return flight belongs only to the option that carried it.
-            if round_trip and not flight.has_return:
-                continue
-            key = _dedupe_key(flight)
-            if key in seen:
-                continue
-            seen.add(key)
-            flights.append(flight)
+            if position == continuation_index:
+                return_options = top_level_returns
+            else:
+                own = option.get("return_option")
+                return_options = [own] if isinstance(own, dict) else []
+
+            candidates = (
+                [
+                    {**option, "return_option": return_option}
+                    for return_option in return_options
+                ]
+                if return_options
+                else [option]
+            )
+            for candidate in candidates:
+                return_option = candidate.get("return_option")
+                flight = _build_option(
+                    candidate,
+                    currency,
+                    price=(
+                        _valid_price(return_option.get("price"))
+                        if isinstance(return_option, dict)
+                        else None
+                    ),
+                )
+                if flight is None:
+                    continue
+                # Never present an outbound-only option as a complete round trip:
+                # a return leg belongs only to the outbound that carried it.
+                if round_trip and not flight.has_return:
+                    continue
+                key = _dedupe_key(flight)
+                if key in seen:
+                    continue
+                seen.add(key)
+                flights.append(flight)
 
     if flights:
         status = STATUS_AVAILABLE

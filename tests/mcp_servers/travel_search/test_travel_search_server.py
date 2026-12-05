@@ -291,6 +291,40 @@ async def test_search_flights_performs_round_trip_continuation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_flights_returns_every_continuation_option() -> None:
+    client = AsyncMock()
+    second = _return_option()
+    second["flights"] = [
+        _flight_leg(
+            dep="LHR",
+            arr="WAW",
+            dep_time="2026-12-17 19:00",
+            arr_time="2026-12-17 22:00",
+        )
+    ]
+    client.search_flights.side_effect = [
+        _outbound(),
+        {"best_flights": [_return_option()], "other_flights": [second]},
+    ]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "available"
+    assert len(result["return_options"]) == 2
+    # The first is still exposed as ``return_option`` for compatibility.
+    assert result["return_option"] == result["return_options"][0]
+    # Unused provider fields are pruned from every return option.
+    assert all("booking_token" not in option for option in result["return_options"])
+
+
+@pytest.mark.asyncio
 async def test_search_flights_missing_token_makes_single_call() -> None:
     client = AsyncMock()
     client.search_flights.return_value = _outbound(token=None)
