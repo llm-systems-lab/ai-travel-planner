@@ -18,7 +18,7 @@ from travel_agent.integrations.geoapify import (
     MUSEUM_CATEGORY,
     SUPPORTED_CATEGORIES,
 )
-from travel_agent.schemas import Place
+from travel_agent.schemas import Place, PlaceDetails
 
 PLACE_SEARCH_TOOLS = ("search_places",)
 
@@ -214,6 +214,13 @@ def _place_from_feature(feature: Any) -> tuple[Place | None, Any]:
     if category is None:
         return None, None
 
+    raw_place_id = properties.get("place_id")
+    place_id = (
+        raw_place_id.strip()
+        if isinstance(raw_place_id, str) and raw_place_id.strip()
+        else None
+    )
+
     place = Place(
         name=name.strip(),
         category=category,
@@ -221,8 +228,111 @@ def _place_from_feature(feature: Any) -> tuple[Place | None, Any]:
         longitude=lon,
         source_categories=categories or None,
         coordinates_verified=True,
+        place_id=place_id,
     )
     return place, _dedupe_key(properties, name.strip(), lat, lon)
+
+
+def _as_string(value: Any) -> str | None:
+    """Return a trimmed non-empty string, or ``None``."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return None
+
+
+def _feature_properties(feature: Any) -> dict[str, Any] | None:
+    """Return a Geoapify feature's ``properties`` mapping, if present."""
+    properties = feature.get("properties") if isinstance(feature, dict) else None
+    return properties if isinstance(properties, dict) else None
+
+
+def _bounded_number(value: Any, minimum: float, maximum: float) -> float | None:
+    """Return ``value`` as a float within ``[minimum, maximum]``, else ``None``."""
+    number = _number(value)
+    if number is None or not minimum <= number <= maximum:
+        return None
+    return number
+
+
+def _address_from_properties(properties: dict[str, Any]) -> str | None:
+    """Build one address line from the address fields Geoapify returned."""
+    formatted = _as_string(properties.get("formatted"))
+    if formatted:
+        return formatted
+    parts = [
+        part
+        for part in (
+            _as_string(properties.get("address_line1")),
+            _as_string(properties.get("address_line2")),
+        )
+        if part
+    ]
+    return ", ".join(parts) if parts else None
+
+
+def _contact_value(properties: dict[str, Any], key: str) -> str | None:
+    """Return a contact field directly or from the nested ``contact`` object."""
+    direct = _as_string(properties.get(key))
+    if direct:
+        return direct
+    contact = properties.get("contact")
+    if isinstance(contact, dict):
+        return _as_string(contact.get(key))
+    return None
+
+
+def place_details_from_response(data: Any, place_id: str) -> PlaceDetails | None:
+    """Parse a Geoapify Place Details response into :class:`PlaceDetails`.
+
+    Only fields Geoapify actually returned are populated; everything else stays
+    ``None`` so the API can omit it. Returns ``None`` when the response carries no
+    usable feature.
+    """
+    features = data.get("features") if isinstance(data, dict) else None
+    if not isinstance(features, list) or not features:
+        return None
+
+    feature = features[0]
+    properties = _feature_properties(feature)
+    if properties is None:
+        return None
+
+    raw_categories = properties.get("categories")
+    categories = (
+        [item for item in raw_categories if isinstance(item, str)]
+        if isinstance(raw_categories, list)
+        else []
+    )
+
+    latitude = _bounded_number(properties.get("lat"), -90, 90)
+    longitude = _bounded_number(properties.get("lon"), -180, 180)
+    if latitude is None or longitude is None:
+        geometry = feature.get("geometry") if isinstance(feature, dict) else None
+        coordinates = (
+            geometry.get("coordinates") if isinstance(geometry, dict) else None
+        )
+        if isinstance(coordinates, list) and len(coordinates) >= 2:
+            if longitude is None:
+                longitude = _bounded_number(coordinates[0], -180, 180)
+            if latitude is None:
+                latitude = _bounded_number(coordinates[1], -90, 90)
+
+    return PlaceDetails(
+        place_id=_as_string(properties.get("place_id")) or place_id,
+        name=_as_string(properties.get("name")),
+        category=_canonical_category(categories) if categories else None,
+        address=_address_from_properties(properties),
+        description=_as_string(properties.get("description")),
+        latitude=latitude,
+        longitude=longitude,
+        rating=_bounded_number(properties.get("rating"), 0, 5),
+        website=_as_string(properties.get("website")),
+        opening_hours=_as_string(properties.get("opening_hours")),
+        phone=_contact_value(properties, "phone"),
+        email=_contact_value(properties, "email"),
+        wikipedia=_as_string(properties.get("wikipedia")),
+    )
 
 
 def _tool_call_index(messages: list[Any]) -> dict[str, str]:

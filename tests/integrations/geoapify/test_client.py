@@ -299,3 +299,38 @@ def test_api_key_argument_overrides_settings() -> None:
     client = GeoapifyClient(api_key="explicit-key")
 
     assert client._api_key == "explicit-key"
+
+
+@pytest.mark.asyncio
+async def test_place_details_sends_id() -> None:
+    captured: dict[str, str] = {}
+    captured_path = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured_path
+        captured_path = request.url.path
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        result = await client.place_details("abc123")
+
+    assert result == {"type": "FeatureCollection", "features": []}
+    assert captured_path == "/v2/place-details"
+    assert captured["apiKey"] == "test-key"
+    assert captured["id"] == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_place_details_rejects_empty_id_before_request() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        with pytest.raises(GeoapifyError, match="place id"):
+            await client.place_details("   ")
+
+    assert calls == []

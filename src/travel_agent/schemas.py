@@ -181,6 +181,29 @@ class Place(BaseModel):
     estimated_visit_duration_minutes: int | None = Field(default=None, ge=0)
     source_categories: list[str] | None = None
     coordinates_verified: bool = False
+    place_id: str | None = None
+
+
+class PlaceDetails(BaseModel):
+    """On-demand place details from Geoapify's Place Details API.
+
+    Every field is optional because only the fields Geoapify actually returned
+    are set; the API omits the rest.
+    """
+
+    place_id: str
+    name: str | None = None
+    category: str | None = None
+    address: str | None = None
+    description: str | None = None
+    latitude: Latitude | None = None
+    longitude: Longitude | None = None
+    rating: Rating | None = None
+    website: str | None = None
+    opening_hours: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    wikipedia: str | None = None
 
 
 class DailyWeather(BaseModel):

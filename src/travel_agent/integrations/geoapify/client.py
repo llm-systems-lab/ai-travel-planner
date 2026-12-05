@@ -17,6 +17,7 @@ from travel_agent.integrations.geoapify.categories import SUPPORTED_CATEGORIES
 GEOAPIFY_BASE_URL = "https://api.geoapify.com"
 GEOCODE_PATH = "/v1/geocode/search"
 PLACES_PATH = "/v2/places"
+PLACE_DETAILS_PATH = "/v2/place-details"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
 # Geoapify returns up to 20 places by default; the API accepts 1 through 500.
@@ -176,3 +177,14 @@ class GeoapifyClient:
         if limit is not None:
             params["limit"] = max(MIN_PLACES_LIMIT, min(int(limit), MAX_PLACES_LIMIT))
         return await self._get(PLACES_PATH, params)
+
+    async def place_details(self, place_id: str) -> dict[str, Any]:
+        """Fetch details for a single place by its Geoapify ``place_id``.
+
+        Uses the Geoapify Place Details API ``/v2/place-details`` endpoint. An
+        empty id is rejected before any request is made.
+        """
+        resolved = place_id.strip()
+        if not resolved:
+            raise GeoapifyError("A Geoapify place id is required.")
+        return await self._get(PLACE_DETAILS_PATH, {"id": resolved})

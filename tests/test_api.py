@@ -5,8 +5,14 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from travel_agent.api.routes import PLANNING_FAILED_DETAIL, get_graph
+from travel_agent.api.routes import (
+    PLACE_DETAILS_FAILED_DETAIL,
+    PLANNING_FAILED_DETAIL,
+    get_geoapify_client,
+    get_graph,
+)
 from travel_agent.graph import graph as compiled_graph
+from travel_agent.integrations.geoapify import GeoapifyError
 from travel_agent.main import app
 from travel_agent.schemas import (
     ItineraryActivity,
@@ -190,3 +196,89 @@ def test_create_trip_does_not_send_telegram(
 
     assert response.status_code == 200
     assert calls == []
+
+
+class FakeGeoapifyClient:
+    """Minimal stand-in for :class:`GeoapifyClient` for the details endpoint."""
+
+    def __init__(
+        self,
+        data: dict[str, Any] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._data = data
+        self._error = error
+        self.calls: list[str] = []
+
+    async def place_details(self, place_id: str) -> dict[str, Any]:
+        self.calls.append(place_id)
+        if self._error is not None:
+            raise self._error
+        assert self._data is not None
+        return self._data
+
+    async def aclose(self) -> None:  # pragma: no cover - nothing to close
+        return None
+
+
+def _place_details_payload() -> dict[str, Any]:
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "place_id": "abc123",
+                    "name": "British Museum",
+                    "categories": ["entertainment.museum"],
+                    "formatted": "Great Russell St, London",
+                    "lat": 51.5194,
+                    "lon": -0.127,
+                },
+            }
+        ],
+    }
+
+
+def test_get_place_details_returns_available_fields_only(
+    client: TestClient,
+) -> None:
+    fake = FakeGeoapifyClient(data=_place_details_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/abc123")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["place_id"] == "abc123"
+    assert body["name"] == "British Museum"
+    assert body["category"] == "entertainment.museum"
+    assert body["address"] == "Great Russell St, London"
+    assert body["latitude"] == 51.5194
+    assert body["longitude"] == -0.127
+    # Fields Geoapify did not return are omitted, not null.
+    assert "opening_hours" not in body
+    assert "phone" not in body
+    assert "website" not in body
+    assert fake.calls == ["abc123"]
+
+
+def test_get_place_details_not_found(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data={"type": "FeatureCollection", "features": []})
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/missing")
+
+    assert response.status_code == 404
+
+
+def test_get_place_details_provider_error_is_generic(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(error=GeoapifyError("boom: internal-secret"))
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/abc123")
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == PLACE_DETAILS_FAILED_DETAIL
+    assert "secret" not in response.text
+    assert "boom" not in response.text
