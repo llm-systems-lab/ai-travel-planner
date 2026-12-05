@@ -90,6 +90,30 @@ export interface Place {
   estimated_visit_duration_minutes: number | null
   source_categories: string[] | null
   coordinates_verified: boolean
+  /** Geoapify place id; null when the provider did not return one. */
+  place_id: string | null
+}
+
+/**
+ * Response of `GET /api/v1/places/{place_id}` (Geoapify Place Details).
+ *
+ * Only the fields Geoapify actually returned are present; absent fields are
+ * omitted by the backend, so every field is optional.
+ */
+export interface PlaceDetails {
+  place_id: string
+  name?: string | null
+  category?: string | null
+  address?: string | null
+  description?: string | null
+  latitude?: number | null
+  longitude?: number | null
+  rating?: number | null
+  website?: string | null
+  opening_hours?: string | null
+  phone?: string | null
+  email?: string | null
+  wikipedia?: string | null
 }
 
 export interface DailyWeather {

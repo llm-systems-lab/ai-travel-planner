@@ -1,4 +1,4 @@
-import { ExternalLink, Loader2, MapPin, Star } from 'lucide-react'
+import { Clock, ExternalLink, Loader2, Mail, MapPin, Phone, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 
@@ -14,10 +14,11 @@ import type { Place } from '../../types/api'
 
 import { formatDuration, safeUrl } from './format'
 import { getPlaceDetails } from './placeDetails'
+import type { PlaceDetailView } from './placeDetails'
 
 type DetailsState =
   | { status: 'loading' }
-  | { status: 'ready'; place: Place }
+  | { status: 'ready'; details: PlaceDetailView }
   | { status: 'error'; message: string }
 
 function humanizeCategory(category: string): string {
@@ -25,13 +26,7 @@ function humanizeCategory(category: string): string {
   return last.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
 }
 
-function DetailRow({
-  label,
-  value,
-}: {
-  label: string
-  value: ReactNode
-}) {
+function DetailRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5">
       <dt className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
@@ -42,28 +37,38 @@ function DetailRow({
   )
 }
 
-function PlaceDetailsContent({ place }: { place: Place }) {
-  const website = safeUrl(place.website)
-  const duration = formatDuration(place.estimated_visit_duration_minutes)
-  const categories = place.source_categories ?? []
-  const hasCoordinates = place.coordinates_verified
+function PlaceDetailsContent({ details }: { details: PlaceDetailView }) {
+  const website = safeUrl(details.website)
+  const wikipedia = safeUrl(details.wikipedia)
+  const duration = formatDuration(details.estimatedVisitDurationMinutes)
+  const categories = details.sourceCategories
+  const hasCoordinates =
+    details.latitude !== null && details.longitude !== null
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-          {humanizeCategory(place.category)}
-        </span>
-        {place.rating !== null ? (
+        {details.category ? (
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+            {humanizeCategory(details.category)}
+          </span>
+        ) : null}
+        {details.rating !== null ? (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
             <Star className="size-3.5 text-amber-500" />
-            {place.rating}
+            {details.rating}
           </span>
         ) : null}
       </div>
 
-      {place.description ? (
-        <p className="text-sm text-slate-700">{place.description}</p>
+      {details.notice ? (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          {details.notice}
+        </p>
+      ) : null}
+
+      {details.description ? (
+        <p className="text-sm text-slate-700">{details.description}</p>
       ) : (
         <p className="text-sm text-muted-foreground">
           No description is available for this place.
@@ -71,8 +76,8 @@ function PlaceDetailsContent({ place }: { place: Place }) {
       )}
 
       <dl className="grid gap-3 sm:grid-cols-2">
-        {place.address ? (
-          <DetailRow label="Address" value={place.address} />
+        {details.address ? (
+          <DetailRow label="Address" value={details.address} />
         ) : null}
         {duration ? (
           <DetailRow label="Suggested visit" value={duration} />
@@ -83,13 +88,46 @@ function PlaceDetailsContent({ place }: { place: Place }) {
             hasCoordinates ? (
               <span className="inline-flex items-center gap-1">
                 <MapPin className="size-3.5 text-muted-foreground" />
-                {place.latitude.toFixed(4)}, {place.longitude.toFixed(4)}
+                {details.latitude?.toFixed(4)}, {details.longitude?.toFixed(4)}
               </span>
             ) : (
               'Not verified'
             )
           }
         />
+        {details.openingHours ? (
+          <DetailRow
+            label="Opening hours"
+            value={
+              <span className="inline-flex items-center gap-1">
+                <Clock className="size-3.5 text-muted-foreground" />
+                {details.openingHours}
+              </span>
+            }
+          />
+        ) : null}
+        {details.phone ? (
+          <DetailRow
+            label="Phone"
+            value={
+              <span className="inline-flex items-center gap-1">
+                <Phone className="size-3.5 text-muted-foreground" />
+                {details.phone}
+              </span>
+            }
+          />
+        ) : null}
+        {details.email ? (
+          <DetailRow
+            label="Email"
+            value={
+              <span className="inline-flex items-center gap-1">
+                <Mail className="size-3.5 text-muted-foreground" />
+                {details.email}
+              </span>
+            }
+          />
+        ) : null}
         {categories.length > 0 ? (
           <DetailRow
             label="Categories"
@@ -98,16 +136,31 @@ function PlaceDetailsContent({ place }: { place: Place }) {
         ) : null}
       </dl>
 
-      {website ? (
-        <a
-          href={website}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline"
-        >
-          Visit website
-          <ExternalLink className="size-3.5" />
-        </a>
+      {website || wikipedia ? (
+        <div className="flex flex-wrap gap-4">
+          {website ? (
+            <a
+              href={website}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline"
+            >
+              Visit website
+              <ExternalLink className="size-3.5" />
+            </a>
+          ) : null}
+          {wikipedia ? (
+            <a
+              href={wikipedia}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline"
+            >
+              Read more
+              <ExternalLink className="size-3.5" />
+            </a>
+          ) : null}
+        </div>
       ) : null}
     </div>
   )
@@ -136,7 +189,7 @@ export default function PlaceDetailsDialog({
     setState({ status: 'loading' })
     getPlaceDetails(place)
       .then((details) => {
-        if (active) setState({ status: 'ready', place: details })
+        if (active) setState({ status: 'ready', details })
       })
       .catch((error: unknown) => {
         if (active) {
@@ -172,7 +225,7 @@ export default function PlaceDetailsDialog({
         ) : state.status === 'error' ? (
           <p className="py-4 text-sm text-destructive">{state.message}</p>
         ) : (
-          <PlaceDetailsContent place={state.place} />
+          <PlaceDetailsContent details={state.details} />
         )}
       </DialogContent>
     </Dialog>
