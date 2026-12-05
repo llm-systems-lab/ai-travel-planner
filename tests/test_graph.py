@@ -14,6 +14,7 @@ from travel_agent.agents.destination import DestinationResponse
 from travel_agent.agents.itinerary import ItineraryResponse
 from travel_agent.agents.transport import TransportResponse
 from travel_agent.graph import graph, nodes
+from travel_agent.hotels import MAX_HOTELS
 from travel_agent.schemas import (
     FlightOption,
     HotelOption,
@@ -664,7 +665,11 @@ def test_itinerary_prompt_limits_places() -> None:
 
     prompt = nodes._itinerary_prompt(state)
 
-    assert prompt.count('"name": "Place ') == nodes.MAX_PLACES_IN_PROMPT
+    # The limit scales with trip length rather than a fixed small constant, so a
+    # longer trip keeps more of its researched places.
+    expected = nodes._place_prompt_limit(state["request"])
+    assert prompt.count('"name": "Place ') == expected
+    assert expected > 15
 
 
 @pytest.mark.asyncio
@@ -804,7 +809,7 @@ async def test_rank_hotels_node_limits_and_orders() -> None:
 
     result = await nodes.rank_hotels(state)
 
-    assert len(result["hotel_options"]) == 5
+    assert len(result["hotel_options"]) == MAX_HOTELS
 
 
 @pytest.mark.asyncio
@@ -1978,7 +1983,7 @@ async def test_destination_node_falls_back_when_search_failed(
             content="",
             tool_calls=[
                 {
-                    "name": "search_attractions",
+                    "name": "search_places",
                     "args": {"radius": 1000},
                     "id": "c1",
                     "type": "tool_call",
@@ -1988,7 +1993,7 @@ async def test_destination_node_falls_back_when_search_failed(
         ToolMessage(
             content="search failed",
             tool_call_id="c1",
-            name="search_attractions",
+            name="search_places",
             status="error",
         ),
     ]
@@ -2034,7 +2039,7 @@ async def test_destination_node_discards_llm_places_when_results_unusable(
         },
     }
     messages = _search_messages(
-        tool_name="search_attractions", categories=None, feature=unusable
+        tool_name="search_places", categories=None, feature=unusable
     )
     result_payload = {"structured_response": response, "messages": messages}
 
@@ -3011,6 +3016,20 @@ def test_destination_prompt_conditions_restaurants_on_food_interest() -> None:
 
     assert "only if they suit the request" in prompt.lower()
     assert "reflect local food" not in prompt.lower()
+
+
+def test_destination_prompt_uses_single_places_tool_and_target() -> None:
+    request = make_request()
+
+    prompt = nodes._destination_prompt(request)
+
+    # One configurable search tool, no removed per-type tools.
+    assert "search_places" in prompt
+    assert "search_attractions" not in prompt
+    assert "search_restaurants" not in prompt
+    # The target place count and limit scale with the trip duration.
+    target = nodes.target_place_count(len(nodes._trip_dates(request)))
+    assert f"limit={target}" in prompt
 
 
 def test_itinerary_prompt_includes_schedule_guidance() -> None:

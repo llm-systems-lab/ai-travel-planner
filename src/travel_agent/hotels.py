@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from travel_agent.places import tool_message_payload
+from travel_agent.places import normalize_name, tool_message_payload
 from travel_agent.schemas import (
     HotelOption,
     Place,
@@ -21,7 +21,21 @@ from travel_agent.schemas import (
     normalize_currency_code,
 )
 
-MAX_HOTELS = 5
+MAX_HOTELS = 7
+
+# Budget tiers used when a remaining hotel budget is known. Each tier is capped
+# so the returned selection stays small (3 + 2 + 2 = at most 7 hotels).
+MAX_HOTELS_WITHIN_BUDGET = 3
+MAX_HOTELS_NEAR_BUDGET = 2
+MAX_HOTELS_OVER_BUDGET = 2
+# "Up to 30% above budget" boundary: a hotel is in the near tier when its total
+# stay price is at most this multiple of the remaining budget.
+NEAR_BUDGET_MULTIPLIER = Decimal("1.30")
+
+BUDGET_TIER_WITHIN = "within_budget"
+BUDGET_TIER_NEAR = "near_budget"
+BUDGET_TIER_OVER = "over_budget"
+BUDGET_TIER_ORDER = (BUDGET_TIER_WITHIN, BUDGET_TIER_NEAR, BUDGET_TIER_OVER)
 
 HOTEL_TOOL_NAMES = ("search_hotels", "travel-search_search_hotels")
 
@@ -54,6 +68,39 @@ _UNAMBIGUOUS_SYMBOLS: dict[str, str] = {
 }
 _CODE_IN_TEXT_RE = re.compile(r"(?<![A-Z])([A-Z]{3})(?![A-Z])")
 _NUMBER_RE = re.compile(r"[0-9][0-9,.\s]*[0-9]|[0-9]")
+
+# Hotel photo URLs. SerpApi exposes hotel photos as ``images`` entries that may
+# be objects (with ``original_image`` / ``thumbnail``) or plain strings; a value
+# is only kept when it is an absolute http(s) URL, so a relative path or an
+# unrelated field is never mistaken for a usable image.
+_IMAGE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+_IMAGE_KEYS = ("original_image", "thumbnail", "image")
+
+
+def _image_urls(prop: dict[str, Any]) -> list[str]:
+    """Extract verified hotel image URLs from a raw SerpApi property.
+
+    Only absolute ``http(s)`` URLs are returned, in provider order and without
+    duplicates. The provider's exact photo shape is not assumed: each entry may
+    be a URL string or a mapping carrying the URL under one of the known keys.
+    Unknown or missing shapes yield no images (never a guessed URL).
+    """
+    raw = prop.get("images")
+    if not isinstance(raw, list):
+        return []
+    urls: list[str] = []
+    for item in raw:
+        candidates: list[Any] = []
+        if isinstance(item, str):
+            candidates.append(item)
+        elif isinstance(item, dict):
+            candidates.extend(item.get(key) for key in _IMAGE_KEYS)
+        for value in candidates:
+            if isinstance(value, str) and _IMAGE_URL_RE.match(value.strip()):
+                url = value.strip()
+                if url not in urls:
+                    urls.append(url)
+    return urls
 
 
 def parse_price(text: str | None) -> tuple[Decimal, str | None] | None:
@@ -196,6 +243,7 @@ def hotel_from_property(
         check_in_date=check_in_date,
         check_out_date=check_out_date,
         amenities=[item for item in amenities or [] if isinstance(item, str)],
+        images=_image_urls(prop),
         website_url=link if isinstance(link, str) else None,
         booking_url=_booking_url(prop),
         latitude=latitude,
@@ -384,6 +432,103 @@ class HotelExtraction:
 
     hotels: list[HotelOption]
     status: str
+
+
+def _hotel_dedupe_key(hotel: HotelOption) -> tuple[str, float | None, float | None]:
+    """Stable duplicate key: normalized name plus rounded coordinates."""
+    latitude = round(hotel.latitude, 4) if hotel.latitude is not None else None
+    longitude = round(hotel.longitude, 4) if hotel.longitude is not None else None
+    return (normalize_name(hotel.name), latitude, longitude)
+
+
+def _better_duplicate(candidate: HotelOption, current: HotelOption) -> bool:
+    """Return True when ``candidate`` should replace ``current`` for the same key.
+
+    A priced record is preferred over an unpriced one, and the cheaper record is
+    preferred when both are priced, so a duplicate that fits the budget is never
+    dropped in favour of a more expensive copy.
+    """
+    if candidate.price_total is None:
+        return False
+    if current.price_total is None:
+        return True
+    return candidate.price_total < current.price_total
+
+
+def dedupe_hotels(hotels: list[HotelOption]) -> list[HotelOption]:
+    """Collapse duplicate hotel records, keeping the cheapest priced occurrence.
+
+    Records are duplicates when they share the normalized name and rounded
+    coordinates (see :func:`_hotel_dedupe_key`). Order follows the first
+    occurrence of each key.
+    """
+    order: list[tuple[str, float | None, float | None]] = []
+    best: dict[tuple[str, float | None, float | None], HotelOption] = {}
+    for hotel in hotels:
+        key = _hotel_dedupe_key(hotel)
+        if key not in best:
+            order.append(key)
+            best[key] = hotel
+        elif _better_duplicate(hotel, best[key]):
+            best[key] = hotel
+    return [best[key] for key in order]
+
+
+def group_hotels_by_budget(
+    hotels: list[HotelOption],
+    budget: Decimal,
+    currency: str,
+) -> dict[str, list[HotelOption]]:
+    """Group hotels into budget tiers, capping each tier and dropping empties.
+
+    ``hotels`` must already be in preference order (best first). Only hotels
+    whose total stay price is known and in ``currency`` are considered, so an
+    amount in another currency or a missing total is never compared to the
+    budget. Tiers are:
+
+    * ``within_budget`` - total price at or below ``budget`` (up to 3);
+    * ``near_budget`` - at most 30% above ``budget`` (up to 2);
+    * ``over_budget`` - more than 30% above ``budget`` (up to 2).
+
+    A hotel appears in at most one tier (duplicates across tiers are removed),
+    and empty tiers are omitted from the returned mapping.
+    """
+    near_limit = budget * NEAR_BUDGET_MULTIPLIER
+    caps = {
+        BUDGET_TIER_WITHIN: MAX_HOTELS_WITHIN_BUDGET,
+        BUDGET_TIER_NEAR: MAX_HOTELS_NEAR_BUDGET,
+        BUDGET_TIER_OVER: MAX_HOTELS_OVER_BUDGET,
+    }
+    groups: dict[str, list[HotelOption]] = {tier: [] for tier in BUDGET_TIER_ORDER}
+    seen: set[tuple[str, float | None, float | None]] = set()
+
+    for hotel in dedupe_hotels(hotels):
+        price = hotel.price_total
+        if hotel.currency != currency or price is None:
+            continue
+        if price <= budget:
+            tier = BUDGET_TIER_WITHIN
+        elif price <= near_limit:
+            tier = BUDGET_TIER_NEAR
+        else:
+            tier = BUDGET_TIER_OVER
+        if len(groups[tier]) >= caps[tier]:
+            continue
+        key = _hotel_dedupe_key(hotel)
+        if key in seen:
+            continue
+        seen.add(key)
+        groups[tier].append(hotel)
+
+    return {tier: groups[tier] for tier in BUDGET_TIER_ORDER if groups[tier]}
+
+
+def flatten_budget_tiers(
+    groups: dict[str, list[HotelOption]],
+) -> list[HotelOption]:
+    """Flatten budget tiers into one list, within-budget first, cap at 7."""
+    ordered = [hotel for tier in BUDGET_TIER_ORDER for hotel in groups.get(tier, [])]
+    return ordered[:MAX_HOTELS]
 
 
 def _tool_call_index(messages: list[Any]) -> dict[str, str]:

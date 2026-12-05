@@ -1,0 +1,340 @@
+# AGENTS.md
+
+Agent-facing context for this repository. `README.md` is the user-facing guide;
+this file is the source of operational truth for contributors and AI agents.
+Keep it concise and current; verify against the source before relying on it.
+
+## Project overview
+
+AI Travel Planner is an AI-powered travel-planning **backend** (FastAPI). A structured
+`TravelRequest` is researched (flights, hotels, places, weather), a flight + hotel is
+selected within budget, a day-by-day itinerary is built and validated, and a `TravelPlan`
+is returned over REST. If the request supplies a `telegram_chat_id`, the plan is also sent
+to that Telegram chat.
+
+Scope boundaries:
+
+- **Backend/service only.** Research and present options; **no bookings, payments, or
+  purchases** — the user follows provider links. There is no frontend or chatbot UI in the
+  tracked repository; the API is documented through Swagger UI (`/docs`).
+- The orchestrator is a **LangGraph state machine**, not an LLM agent.
+- LLM agents do research/planning; the application **deterministically** parses provider
+  responses, validates results, enforces the budget, and never fabricates data.
+
+## Technology stack
+
+| Technology | Purpose |
+|---|---|
+| Python 3.13 (`requires-python = ">=3.13"`) | Language and runtime |
+| uv | Dependency/environment management (`uv.lock` is committed) |
+| FastAPI + Uvicorn | REST API and ASGI server |
+| Pydantic v2 / pydantic-settings | Domain models, validation, configuration |
+| LangChain (`langchain[mcp]`) | LLM agents and MCP integration |
+| LangGraph | Workflow orchestration |
+| langchain-google-genai | Google Gemini LLM provider |
+| MCP Python SDK (`mcp`) | MCP servers and client |
+| httpx | Async HTTP for external APIs |
+| LangSmith (optional) | Tracing |
+| pytest / pytest-asyncio | Tests (mocked; no real network) |
+| Ruff | Linting/formatting (`E,F,I,UP,B`, line length 88) |
+
+Do not hardcode the Gemini model; it comes from `GEMINI_MODEL`.
+
+## Architecture
+
+LangGraph orchestrator + **four Gemini agents** + **five MCP tool servers** + external
+providers. Diagram: `docs/architecture.svg`.
+
+### Agents
+
+| Agent | Module | Responsibility | Tools |
+|---|---|---|---|
+| Transport | `agents/transport.py` | Flights and hotels | `travel-discovery_geocode`, `travel-discovery_search_airports`, `travel-search_search_flights`, `travel-search_search_hotels` |
+| Destination | `agents/destination.py` | Places (attractions, sights, museums, galleries, restaurants) and weather | `geocode`, `search_places`, `get_weather_forecast` |
+| Itinerary | `agents/itinerary.py` | Day-by-day plan | none (no external tools) |
+| Selection | `agents/selection.py` | Picks a flight + hotel combination from Python-built candidates | none (tool-less) |
+
+Each agent returns validated Pydantic structured output. Raw provider payloads are then
+re-parsed deterministically by `flights.py`, `hotels.py`, `places.py`, `weather.py`,
+`itinerary.py`, and `selection.py`.
+
+### MCP servers
+
+MCP servers expose **tools**, not agents. Agent tool calls go through LangChain's
+`MCPAdapter` (`from langchain.mcp import MCPAdapter`); orchestrator-internal calls
+(routing, notification) use the project's async `MCPClient` (`mcp_client/`). All servers
+run as separate subprocesses over **stdio**.
+
+| MCP server | Module | Tools | Backed by |
+|---|---|---|---|
+| Travel Search | `mcp_servers/travel_search/server.py` | `search_flights`, `search_hotels` | SerpApi |
+| Travel Discovery | `mcp_servers/travel_discovery/server.py` | `geocode`, `search_airports`, `search_places` | Geoapify |
+| Travel Conditions | `mcp_servers/travel_conditions/server.py` | `get_weather_forecast` | Open-Meteo |
+| Travel Geography | `mcp_servers/travel_geography/server.py` | `get_directions`, `get_distance_matrix` | OpenRouteService |
+| Travel Notification | `mcp_servers/travel_notification/server.py` | `send_travel_plan` | Telegram Bot API |
+
+MCP rules:
+
+- Keep MCP protocol output on **stdout**; send logs/debugging to **stderr**.
+- Reuse shared API clients across requests via the server lifespan; close sessions,
+  transports, and HTTP clients properly.
+- Do not replace `langchain.mcp.MCPAdapter` with `langchain-mcp-adapters` without first
+  checking dependency compatibility and the existing implementation.
+
+## LangGraph workflow
+
+```
+START -> initialize -> (transport_agent || destination_agent) -> rank_hotels
+      -> itinerary_agent -> finalize_plan -> [ notify_user -> END ] or [ END ]
+```
+
+- `initialize` seeds the workflow from the `TravelRequest`.
+- `transport_agent` and `destination_agent` run **in parallel** on the same `TravelState`.
+- `rank_hotels` builds flight + hotel candidates, selects one, and reorders options.
+- `itinerary_agent` waits for both research branches, then backfills coordinates, computes
+  walking routes with OpenRouteService, validates the itinerary, and runs a bounded
+  correction loop.
+- `finalize_plan` assembles/validates the `TravelPlan` (or reports no usable plan).
+- `notify_user` sends the plan via Telegram **only** when a usable plan exists **and** the
+  request supplied a `telegram_chat_id` (the server-configured `TELEGRAM_CHAT_ID` is never
+  used as a fallback for API requests).
+
+Graph: `graph/builder.py`. Nodes and deterministic helpers: `graph/nodes.py`.
+
+### Transport selection
+
+`selection.py` builds candidate flight + hotel combinations. With a budget, only
+combinations whose comparable total (both prices in the requested currency) is within
+`total_budget` are eligible. When ≥2 eligible candidates exist, the tool-less Selection
+Agent receives the normalized candidate list and returns a `combination_id` + explanation;
+Python validates the id/budget and reorders the chosen pair to the front. On any failure
+(<2 candidates, model unavailable, invalid id, or over-budget choice) the deterministic
+quality selection is used, so the **budget ceiling is always enforced**. Selection is not
+retried on rate limits.
+
+Returned `hotel_options` are grouped by remaining budget: ≤3 within budget, ≤2 within 30%
+above it, ≤2 further above it (at most 7 total); empty groups are omitted, duplicates are
+collapsed, and the selected hotel is always included and listed first.
+
+## Directory structure
+
+```text
+src/travel_agent/
+    agents/            transport.py, destination.py, itinerary.py, selection.py
+    api/               routes.py (REST), streaming.py (SSE)
+    graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
+    integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
+    mcp_client/        client.py  (async stdio MCP client)
+    mcp_servers/       travel_search/, travel_discovery/, travel_conditions/,
+                       travel_geography/, travel_notification/
+    config.py          pydantic-settings configuration
+    main.py            FastAPI app + GET /health + CORS
+    paths.py           project-root resolution
+    schemas.py         Pydantic domain models
+    state.py           TravelState (LangGraph state)
+    tracing.py         LangSmith run-type classification
+    http_logging.py    safe application-level HTTP logging
+    flights.py / hotels.py / places.py / weather.py   deterministic parsing + scoring
+    selection.py       deterministic candidate building/validation
+    itinerary.py       itinerary validation + finalization
+tests/                 unit tests (mocked; no real external API calls)
+scripts/               per-component and end-to-end smoke tests (real API calls)
+docs/architecture.svg  architecture diagram
+.github/workflows/ci.yml
+```
+
+Before creating files/directories, inspect the existing structure. Do not reorganize the
+project or over-fragment modules without a concrete reason.
+
+## API contracts
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Liveness probe → `{"status": "ok"}` |
+| `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` → `TravelPlan` |
+| `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
+
+- `POST /api/v1/trips` runs the whole workflow synchronously (tens of seconds to minutes)
+  and returns `200` `TravelPlan`. Provider/planning failure → `502` with a generic
+  `{"detail": "Travel planning failed. Please try again later."}`; body validation → `422`.
+  API calls fail fast; smoke scripts can take ~4–5 minutes.
+- `POST /api/v1/trips/stream` emits SSE `progress` (`{stage, status, message}`), then a
+  `completed` (`{plan}`) or `error` (`{message}`) event, with a `: keep-alive` comment
+  roughly every 15s. Stages: `initializing`, `transport`, `destination`,
+  `hotel_selection`, `itinerary`, `finalizing`, `notification`.
+- CORS: origins from `CORS_ALLOW_ORIGINS` (comma-separated; default
+  `http://localhost:5173`); methods `GET, POST, OPTIONS`; header `Content-Type`;
+  credentials disabled.
+
+### `TravelRequest` fields
+
+`origin`, `destination` (non-empty, different), `departure_date`, `return_date`
+(`return_date > departure_date`, max 90 days), `adults` (≥1), optional `children_ages`
+(each 0–17), `total_budget` (>0 or null), `currency` (`^[A-Z]{3}$`, default `EUR`),
+`interests`, `travel_pace` (`relaxed`/`moderate`/`packed`), `hotel_preferences`,
+`transport_preferences`, `additional_notes`, `telegram_chat_id` (optional; omit to skip
+notification).
+
+### `TravelPlan` response
+
+`request`, `flight_options`, `hotel_options`, `weather`, `places`, `itinerary`,
+`estimated_total_cost`, `currency`, `selected_flight`, `selected_hotel`, `notes`. Lists may
+be empty/partial depending on what providers returned.
+
+- Round trips live on one `FlightOption` via `return_*` fields; outbound-only options are
+  never presented as complete round trips.
+- Hotel prices carry the provider's currency, or `currency: null` when it cannot be
+  established reliably; `images` holds only verified absolute URLs.
+- `estimated_total_cost` = selected flight + selected hotel; `null` when either price is
+  missing or not both in the requested currency (no conversion). `notes` explains why.
+
+## External services
+
+- **Google Gemini** — LLM for all agents (model from `GEMINI_MODEL`). Free tier is
+  rate-limited; throttling degrades a branch to a partial result with a note rather than
+  failing the whole plan.
+- **SerpApi** — Google Flights and Google Hotels only. Do **not** use it for attractions or
+  restaurants. Small monthly free quota; avoid unnecessary requests.
+- **Geoapify** — geocoding, place search (attractions/sights/museums/galleries/restaurants),
+  and airports. Category identifiers come from the allowlist in
+  `integrations/geoapify/categories.py`; **never let arbitrary LLM categories reach the
+  API** — reject unsupported categories before any HTTP request. Only root categories are
+  listed (no parent/child overlap). Airports use a fixed 50 km radius, capped at 10 IATA
+  codes.
+- **OpenRouteService** — walking directions and distance matrices for itinerary grouping
+  and validation; prefer a distance matrix over many single-route calls.
+- **Open-Meteo** — weather forecasts, no API key. Forecast horizon is limited; never claim
+  coverage outside it (`forecast_available: false` instead).
+- **Telegram Bot API** — delivers the completed plan (split by message length). One
+  notification per request; the token is server-side only.
+- **LangSmith** — optional tracing, classified via `TRACING_RUN_TYPE`.
+
+Provider clients live under `src/travel_agent/integrations/`.
+
+## Environment variables
+
+Configuration is loaded from `.env` (pydantic-settings); `.env.example` is the source of
+truth for names. Never commit `.env` or secrets.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | Yes | Gemini key (`GOOGLE_API_KEY` accepted as fallback) |
+| `GEMINI_MODEL` | No | Model name (default `gemini-3.5-flash-lite`) |
+| `SERPAPI_API_KEY` | Yes | Flights and hotels |
+| `GEOAPIFY_API_KEY` | Yes | Geocoding, places, airports |
+| `OPENROUTESERVICE_API_KEY` | Yes | Directions and distance matrices |
+| `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token (server-side only) |
+| `TELEGRAM_CHAT_ID` | No | Default chat for scripts/server runs only; **not** an API fallback |
+| `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins (default `http://localhost:5173`) |
+| `LANGSMITH_TRACING` | No | Enable LangSmith tracing (`true`/`false`) |
+| `LANGSMITH_API_KEY` | No | LangSmith key (when tracing) |
+| `LANGSMITH_PROJECT` | No | LangSmith project (when tracing) |
+| `TRACING_RUN_TYPE` | No | `prod`/`smoke`/`pytest`; written only as `run_type` metadata. Set `prod` on Render; smoke scripts force `smoke`, tests force `pytest`; invalid value raises |
+
+## Development commands
+
+```bash
+uv sync                                  # install/update deps from uv.lock
+cp .env.example .env                     # then fill in real values
+uv run uvicorn travel_agent.main:app --reload   # http://127.0.0.1:8000
+```
+
+Component and end-to-end smoke tests (real API calls, consume quota):
+
+```bash
+uv run python scripts/travel_workflow_smoke_test.py
+# plus transport_agent_smoke_test.py, destination_agent_smoke_test.py,
+# itinerary_agent_smoke_test.py, and per-MCP-server scripts under scripts/
+```
+
+Deployment (see README "Deploying on Render"): Render Web Service, build with
+`uv sync --frozen`, start `uv run uvicorn travel_agent.main:app --host 0.0.0.0 --port $PORT`,
+health check `/health`. Set `TRACING_RUN_TYPE=prod`. `langgraph-checkpoint-postgres` is
+declared but **not attached** to the graph, so no database is required; PostgreSQL/Neon is
+the planned checkpoint direction, not current behavior.
+
+## Testing and quality
+
+```bash
+uv run pytest -q
+uv run ruff check .
+uv run ruff format --check .
+```
+
+- Tests use **mocks for all external APIs** and make no real network calls; they set the
+  tracing run type to `pytest`.
+- `pytest` config: `testpaths = ["tests"]`, `pythonpath = ["src"]`.
+- Cover domain validation, integration clients, MCP tools/lifecycle, agent structured
+  outputs, the LangGraph workflow, itinerary validation/correction, and error/edge cases.
+- Add tests for new functionality and regressions. Run the full suite and Ruff after
+  meaningful changes. CI (`.github/workflows/ci.yml`) runs `uv sync --frozen`,
+  `uv run pytest -q`, and `uv run ruff check src tests`; no secrets required.
+
+## Implementation constraints and decisions
+
+Working rules:
+
+1. Inspect the existing implementation and tests before modifying; understand the full data
+   flow first. Do not assume a planned feature is implemented.
+2. Reuse existing clients, models, and helpers; prefer small, focused changes over broad
+   refactors. Do not duplicate existing functionality.
+3. Do not introduce dependencies without a clear reason; do not change public API or MCP
+   contracts unnecessarily; preserve existing behavior unless explicitly requested.
+4. Modify only what is necessary; do not implement unrequested features.
+
+LLM safety:
+
+- LLMs are **not** trusted configuration. Validate tool arguments before calling external
+  APIs; use explicit allowlists for restricted values (e.g. Geoapify categories, currency
+  codes); validate structured outputs.
+- Do not trust LLM-generated coordinates, prices, provider identifiers, opening hours, or
+  categories without verification; prefer deterministic application logic for calculations
+  and validation, not prompts alone.
+
+Domain and money:
+
+- Pydantic v2 models in `schemas.py` are the domain source of truth. Use `Decimal` for
+  monetary values; validate dates, currencies (`^[A-Z]{3}$`), coordinates, durations, and
+  ratings. Extend existing models instead of duplicating.
+- Max trip duration is **90 calendar days**.
+- Budget is a hard ceiling for selection; leaving budget unspent is never penalised, and
+  over-budget options are only ever surfaced as display alternatives, never selected when
+  an affordable option exists.
+- No cross-currency totalling; no fabricated data (missing returns, unverified
+  coordinates, missing routes/forecasts are surfaced as notes or omitted).
+
+Error handling:
+
+- Distinguish invalid requests from provider errors and empty results; do not treat every
+  HTTP 400 as empty. Preserve diagnostics without exposing secrets; avoid repeating
+  identical failed requests; handle partial results gracefully (a plan is returned whenever
+  a usable result can be assembled; the API only returns `502` when none can).
+
+Logging and security:
+
+- Never commit `.env`/credentials; keep secrets in environment variables.
+- Do not log full URLs/query params, auth headers, or request/response bodies; keep
+  `httpx`/`httpcore` logging disabled; log concise method/path/status/duration only; ensure
+  tracebacks do not expose credentials.
+
+## State (`TravelState`)
+
+TypedDict in `state.py`. Fields: `request`, `flight_options`, `hotel_options`,
+`selected_flight`, `selected_hotel`, `places`, `weather`, `itinerary`,
+`estimated_total_cost`, `notes`, `errors`, `final_plan`, `status`
+(`pending`/`searching`/`planning`/`completed`/`failed`).
+
+Parallel multi-writer list fields (`flight_options`, `places`, `notes`, `errors`) use an
+`operator.add` reducer (accumulate). `hotel_options` uses **replacement** semantics so
+`rank_hotels` can reorder without duplicating. Be careful when changing reducers.
+
+## Known limitations
+
+- Planning is synchronous and long-running; there is no background job/queue.
+- Workflow state is not persisted (no checkpointer attached).
+- Flight search performs one return-flight continuation, so a round-trip search typically
+  yields one complete option; outbound-only results are not shown as complete round trips.
+- Free-tier providers (Gemini, SerpApi, Geoapify, OpenRouteService, Render) impose limits;
+  confirm current quotas in each provider's dashboard.
+- `pyproject.toml`'s `ai-travel-planner` console entry point targets a module
+  (`ai_travel_planner`) that does not exist; run the app with `uvicorn` as above.

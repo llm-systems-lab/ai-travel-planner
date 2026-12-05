@@ -6,6 +6,9 @@ from typing import Any
 from langchain_core.messages import AIMessage, ToolMessage
 
 from travel_agent.places import (
+    MAX_PLACE_TARGET,
+    MIN_PLACE_TARGET,
+    PLACES_PER_DAY,
     STATUS_FAILED,
     STATUS_INVALID,
     STATUS_NOT_CALLED,
@@ -16,6 +19,7 @@ from travel_agent.places import (
     normalize_name,
     place_status_note,
     places_from_tool_messages,
+    target_place_count,
 )
 from travel_agent.schemas import Place
 
@@ -90,8 +94,8 @@ def test_museum_beats_restaurant_regardless_of_search_tool() -> None:
         )
     )
     searches = [
-        ("search_restaurants", {}),
-        ("search_attractions", {}),
+        ("search_places", {}),
+        ("search_places", {}),
         ("search_places", {"categories": ["entertainment.museum"]}),
         ("search_places", {"categories": ["catering.restaurant"]}),
     ]
@@ -119,6 +123,65 @@ def test_attraction_beats_restaurant_when_both_present() -> None:
     assert places_from_tool_messages(messages)[0].category == "tourism.attraction"
 
 
+def test_historic_sight_beats_restaurant_when_both_present() -> None:
+    feature = _collection(
+        _feature(
+            "Castle Cafe",
+            categories=["catering.restaurant", "tourism.sights.castle"],
+            place_id="p1",
+        )
+    )
+    messages = [
+        _ai_call("search_places", {"categories": ["tourism.sights"]}, "c1"),
+        _tool("search_places", feature, "c1"),
+    ]
+
+    assert places_from_tool_messages(messages)[0].category == "tourism.sights.castle"
+
+
+def test_heritage_beats_restaurant_when_both_present() -> None:
+    feature = _collection(
+        _feature(
+            "UNESCO Site Bistro",
+            categories=["catering.restaurant", "heritage.unesco"],
+            place_id="p1",
+        )
+    )
+    messages = [
+        _ai_call("search_places", {"categories": ["heritage"]}, "c1"),
+        _tool("search_places", feature, "c1"),
+    ]
+
+    assert places_from_tool_messages(messages)[0].category == "heritage.unesco"
+
+
+def test_culture_beats_restaurant_when_both_present() -> None:
+    feature = _collection(
+        _feature(
+            "Gallery Cafe",
+            categories=["catering.restaurant", "entertainment.culture.gallery"],
+            place_id="p1",
+        )
+    )
+    messages = [
+        _ai_call("search_places", {"categories": ["entertainment.culture"]}, "c1"),
+        _tool("search_places", feature, "c1"),
+    ]
+
+    assert places_from_tool_messages(messages)[0].category == (
+        "entertainment.culture.gallery"
+    )
+
+
+def test_target_place_count_scales_with_trip_duration() -> None:
+    assert target_place_count(1) == MIN_PLACE_TARGET
+    assert target_place_count(3) == MIN_PLACE_TARGET
+    assert target_place_count(8) == 8 * PLACES_PER_DAY
+    assert target_place_count(90) == MAX_PLACE_TARGET
+    # Non-positive durations are treated as a single day, never a negative count.
+    assert target_place_count(0) == MIN_PLACE_TARGET
+
+
 def test_category_is_consistent_across_search_tools() -> None:
     feature = _collection(
         _feature(
@@ -128,8 +191,8 @@ def test_category_is_consistent_across_search_tools() -> None:
         )
     )
     searches = [
-        ("search_restaurants", {}),
-        ("search_attractions", {}),
+        ("search_places", {}),
+        ("search_places", {}),
         ("search_places", {"categories": ["catering.restaurant"]}),
     ]
 
@@ -145,9 +208,9 @@ def test_category_is_consistent_across_search_tools() -> None:
 
 def test_requested_category_absent_from_payload_is_never_assigned() -> None:
     messages = [
-        _ai_call("search_restaurants", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_restaurants",
+            "search_places",
             _collection(
                 _feature(
                     "Kirkaldy Testing Museum",
@@ -167,9 +230,9 @@ def test_requested_category_absent_from_payload_is_never_assigned() -> None:
 
 def test_restaurant_feature_gets_restaurant_category() -> None:
     messages = [
-        _ai_call("search_restaurants", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_restaurants",
+            "search_places",
             _collection(
                 _feature("Lemonia", categories=["catering.restaurant"], place_id="r1")
             ),
@@ -184,9 +247,9 @@ def test_restaurant_feature_gets_restaurant_category() -> None:
 
 def test_unsupported_raw_category_is_preserved_as_fallback() -> None:
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_attractions",
+            "search_places",
             _collection(
                 _feature(
                     "Sculpture",
@@ -206,9 +269,9 @@ def test_unsupported_raw_category_is_preserved_as_fallback() -> None:
 
 def test_missing_coordinates_are_skipped() -> None:
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_attractions",
+            "search_places",
             _collection(
                 _feature("No Coords", lat=None, categories=["tourism.attraction"])
             ),
@@ -221,9 +284,9 @@ def test_missing_coordinates_are_skipped() -> None:
 
 def test_malformed_features_are_skipped() -> None:
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_attractions",
+            "search_places",
             {
                 "features": [
                     "not-a-dict",
@@ -245,8 +308,8 @@ def test_duplicate_places_are_deduplicated_by_place_id() -> None:
         "Tower of London", categories=["tourism.attraction"], place_id="p1"
     )
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
-        _tool("search_attractions", _collection(feature), "c1"),
+        _ai_call("search_places", {}, "c1"),
+        _tool("search_places", _collection(feature), "c1"),
         _ai_call("search_places", {"categories": ["entertainment.museum"]}, "c2"),
         _tool("search_places", _collection(feature), "c2"),
     ]
@@ -259,8 +322,8 @@ def test_duplicate_places_are_deduplicated_by_place_id() -> None:
 def test_duplicate_places_are_deduplicated_without_place_id() -> None:
     feature = _feature("Tower of London", categories=["tourism.attraction"])
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
-        _tool("search_attractions", _collection(feature), "c1"),
+        _ai_call("search_places", {}, "c1"),
+        _tool("search_places", _collection(feature), "c1"),
         _ai_call("search_places", {"categories": ["entertainment.museum"]}, "c2"),
         _tool("search_places", _collection(feature), "c2"),
     ]
@@ -283,7 +346,7 @@ def test_non_place_tool_features_are_ignored() -> None:
 def test_tool_message_name_is_used_without_assistant_index() -> None:
     messages = [
         _tool(
-            "search_restaurants",
+            "search_places",
             _collection(_feature("Poppies", categories=["catering.restaurant"])),
             "c1",
         )
@@ -309,27 +372,27 @@ def test_extract_places_status_failed() -> None:
     error_message = ToolMessage(
         content="search failed",
         tool_call_id="c1",
-        name="search_attractions",
+        name="search_places",
         status="error",
     )
-    messages = [_ai_call("search_attractions", {}, "c1"), error_message]
+    messages = [_ai_call("search_places", {}, "c1"), error_message]
     assert extract_places(messages).status == STATUS_FAILED
 
-    no_message = [_ai_call("search_attractions", {}, "c1")]
+    no_message = [_ai_call("search_places", {}, "c1")]
     assert extract_places(no_message).status == STATUS_FAILED
 
 
 def test_extract_places_status_invalid() -> None:
     empty = [
-        _ai_call("search_attractions", {}, "c1"),
-        _tool("search_attractions", _collection(), "c1"),
+        _ai_call("search_places", {}, "c1"),
+        _tool("search_places", _collection(), "c1"),
     ]
     assert extract_places(empty).status == STATUS_INVALID
 
     unusable = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_attractions", _collection(_feature("No Cat", categories=[])), "c1"
+            "search_places", _collection(_feature("No Cat", categories=[])), "c1"
         ),
     ]
     extraction = extract_places(unusable)
@@ -340,17 +403,17 @@ def test_extract_places_status_invalid() -> None:
     # A payload arrived but did not parse into features: received-but-unreadable
     # is "invalid", never "failed" (so it must not trigger the LLM fallback).
     unreadable = [
-        _ai_call("search_attractions", {}, "c1"),
-        _tool("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
+        _tool("search_places", {}, "c1"),
     ]
     assert extract_places(unreadable).status == STATUS_INVALID
 
     bad_text = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         ToolMessage(
             content=[{"type": "text", "text": "not json"}],
             tool_call_id="c1",
-            name="search_attractions",
+            name="search_places",
         ),
     ]
     assert extract_places(bad_text).status == STATUS_INVALID
@@ -360,7 +423,7 @@ def test_extract_places_reads_content_block_lists() -> None:
     # The installed LangChain MCP adapter delivers ToolMessage.content as a list
     # of content blocks, not a bare JSON string.
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         ToolMessage(
             content=[
                 {
@@ -377,7 +440,7 @@ def test_extract_places_reads_content_block_lists() -> None:
                 }
             ],
             tool_call_id="c1",
-            name="search_attractions",
+            name="search_places",
         ),
     ]
 
@@ -389,9 +452,9 @@ def test_extract_places_reads_content_block_lists() -> None:
 
 def test_extract_places_status_valid() -> None:
     messages = [
-        _ai_call("search_restaurants", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_restaurants",
+            "search_places",
             _collection(_feature("Lemonia", categories=["catering.restaurant"])),
             "c1",
         ),
@@ -418,9 +481,9 @@ def test_place_status_note_covers_degraded_states() -> None:
 
 def test_extracted_place_coordinates_are_verified() -> None:
     messages = [
-        _ai_call("search_attractions", {}, "c1"),
+        _ai_call("search_places", {}, "c1"),
         _tool(
-            "search_attractions",
+            "search_places",
             _collection(_feature("Tower of London", categories=["tourism.attraction"])),
             "c1",
         ),

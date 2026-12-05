@@ -19,6 +19,10 @@ GEOCODE_PATH = "/v1/geocode/search"
 PLACES_PATH = "/v2/places"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
+# Geoapify returns up to 20 places by default; the API accepts 1 through 500.
+MIN_PLACES_LIMIT = 1
+MAX_PLACES_LIMIT = 500
+
 
 class GeoapifyError(RuntimeError):
     """Raised when a Geoapify request cannot be completed."""
@@ -150,6 +154,7 @@ class GeoapifyClient:
         longitude: float,
         categories: str | Sequence[str],
         radius: int,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         """Search for places near coordinates using the Geoapify Places API.
 
@@ -158,12 +163,16 @@ class GeoapifyClient:
         application allowlist are accepted; unsupported categories raise
         :class:`GeoapifyError` before any request is made. ``radius`` is in
         meters and is applied as a circular filter around the given coordinates.
+
+        ``limit`` is the maximum number of results per page. When it is omitted
+        Geoapify's own default (20) applies; when given it is clamped to the
+        API's supported range (1 to 500) so an out-of-range value is never sent.
         """
         resolved = _validate_categories(categories)
-        return await self._get(
-            PLACES_PATH,
-            {
-                "categories": ",".join(resolved),
-                "filter": f"circle:{longitude},{latitude},{radius}",
-            },
-        )
+        params: dict[str, Any] = {
+            "categories": ",".join(resolved),
+            "filter": f"circle:{longitude},{latitude},{radius}",
+        }
+        if limit is not None:
+            params["limit"] = max(MIN_PLACES_LIMIT, min(int(limit), MAX_PLACES_LIMIT))
+        return await self._get(PLACES_PATH, params)

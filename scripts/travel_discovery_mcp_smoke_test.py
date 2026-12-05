@@ -31,16 +31,15 @@ async def main():
 
             expected_tools = {
                 "geocode",
-                "search_attractions",
-                "search_restaurants",
                 "search_places",
+                "search_airports",
             }
 
             assert expected_tools.issubset(tool_names), (
                 f"Missing tools: {expected_tools - tool_names}"
             )
 
-            print("\nAll four tools are registered successfully!")
+            print("\nAll expected tools are registered successfully!")
 
             # Geocode Eiffel Tower
             print("\nGeocoding Eiffel Tower...")

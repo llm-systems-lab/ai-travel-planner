@@ -19,13 +19,21 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from travel_agent.integrations.geoapify import (
     AIRPORT_CATEGORY,
-    ATTRACTION_CATEGORIES,
-    RESTAURANT_CATEGORIES,
     GeoapifyClient,
     GeoapifyError,
 )
 
 logger = logging.getLogger(__name__)
+
+# Places are researched over a wide area around the destination so attractions
+# outside the immediate centre are discovered too. Callers may override the
+# radius, but the default is deliberately wider than the old 5 km search.
+PLACE_SEARCH_RADIUS_METERS = 15_000
+
+# Geoapify's own default page size is 20, which is too small for a multi-day
+# trip. A larger default page is requested so the destination research yields
+# enough places; callers may lower or raise it (clamped by the client).
+DEFAULT_PLACES_LIMIT = 60
 
 # Airports are farther from a city centre than typical places; a wider fixed
 # radius is used while still going through the shared ``search_places`` call.
@@ -129,68 +137,31 @@ async def geocode(
 
 
 @server.tool()
-async def search_attractions(
-    ctx: Context[GeoapifyClient],
-    latitude: float,
-    longitude: float,
-    radius: int,
-) -> dict[str, Any]:
-    """Search for tourist attractions near coordinates.
-
-    ``radius`` is in meters. Returns a minimal Geoapify Places response
-    (name, categories, coordinates and place id per feature).
-    """
-    client = _client(ctx)
-    try:
-        response = await client.search_places(
-            latitude, longitude, ATTRACTION_CATEGORIES, radius
-        )
-    except GeoapifyError as exc:
-        raise RuntimeError(f"Attraction search failed: {exc}") from exc
-    return _prune_places_response(response)
-
-
-@server.tool()
-async def search_restaurants(
-    ctx: Context[GeoapifyClient],
-    latitude: float,
-    longitude: float,
-    radius: int,
-) -> dict[str, Any]:
-    """Search for restaurants near coordinates.
-
-    ``radius`` is in meters. Returns a minimal Geoapify Places response
-    (name, categories, coordinates and place id per feature).
-    """
-    client = _client(ctx)
-    try:
-        response = await client.search_places(
-            latitude, longitude, RESTAURANT_CATEGORIES, radius
-        )
-    except GeoapifyError as exc:
-        raise RuntimeError(f"Restaurant search failed: {exc}") from exc
-    return _prune_places_response(response)
-
-
-@server.tool()
 async def search_places(
     ctx: Context[GeoapifyClient],
     latitude: float,
     longitude: float,
     categories: str | list[str],
-    radius: int,
+    radius: int = PLACE_SEARCH_RADIUS_METERS,
+    limit: int = DEFAULT_PLACES_LIMIT,
 ) -> dict[str, Any]:
     """Search for places near coordinates by Geoapify category.
 
-    ``categories`` is a single Geoapify category or a list of categories and
-    ``radius`` is in meters. Only categories in the application allowlist are
-    accepted; unsupported categories are rejected before any request is made.
-    Returns a minimal Geoapify Places response (name, categories, coordinates
-    and place id per feature).
+    ``categories`` is a single Geoapify category or a list of categories. Only
+    categories in the application allowlist are accepted; unsupported categories
+    are rejected before any request is made. ``radius`` is in meters and defaults
+    to a wide :data:`PLACE_SEARCH_RADIUS_METERS` around the coordinates so
+    attractions beyond the immediate centre are found too. ``limit`` is the
+    maximum number of results per page; it defaults to a value larger than
+    Geoapify's 20 so multi-day trips get enough places. Returns a minimal
+    Geoapify Places response (name, categories, coordinates and place id per
+    feature).
     """
     client = _client(ctx)
     try:
-        response = await client.search_places(latitude, longitude, categories, radius)
+        response = await client.search_places(
+            latitude, longitude, categories, radius, limit
+        )
     except GeoapifyError as exc:
         raise RuntimeError(f"Place search failed: {exc}") from exc
     return _prune_places_response(response)

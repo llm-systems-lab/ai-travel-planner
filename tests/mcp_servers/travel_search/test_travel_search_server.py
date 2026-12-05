@@ -521,6 +521,35 @@ async def test_search_hotels_returns_only_hotels() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_hotels_preserves_verified_images() -> None:
+    client = AsyncMock()
+    client.search_hotels.return_value = {
+        "properties": [
+            {
+                "name": "Central Hotel",
+                "total_rate": "$800",
+                "gps_coordinates": {"latitude": 1.0, "longitude": 2.0},
+                "images": [
+                    {"original_image": "https://img.example/full.jpg"},
+                    {"thumbnail": "/relative.jpg"},
+                ],
+            }
+        ]
+    }
+    ctx = _context(client)
+
+    result = await search_hotels(
+        q="hotels in Paris",
+        check_in_date="2026-12-15",
+        check_out_date="2026-12-20",
+        ctx=ctx,
+    )
+
+    # Only absolute image URLs survive normalization.
+    assert result["hotels"][0]["images"] == ["https://img.example/full.jpg"]
+
+
+@pytest.mark.asyncio
 async def test_search_hotels_forwards_currency() -> None:
     client = AsyncMock()
     client.search_hotels.return_value = {"properties": []}

@@ -37,8 +37,6 @@ class FakeTool:
 
 DISCOVERY_TOOLS = [
     FakeTool("geocode"),
-    FakeTool("search_attractions"),
-    FakeTool("search_restaurants"),
     FakeTool("search_places"),
     FakeTool("unexpected_discovery_tool"),
 ]
@@ -109,8 +107,6 @@ def test_build_mcp_configs_target_both_servers() -> None:
 def test_expected_tool_names() -> None:
     assert set(EXPECTED_TOOL_NAMES) == {
         "geocode",
-        "search_attractions",
-        "search_restaurants",
         "search_places",
         "get_weather_forecast",
     }
