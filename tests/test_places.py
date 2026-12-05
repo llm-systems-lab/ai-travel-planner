@@ -17,6 +17,7 @@ from travel_agent.places import (
     extract_places,
     merge_places,
     normalize_name,
+    place_details_from_response,
     place_status_note,
     places_from_tool_messages,
     target_place_count,
@@ -588,3 +589,149 @@ def test_merge_places_falls_back_to_llm_when_none_extracted() -> None:
 
 def test_normalize_name_collapses_and_lowercases() -> None:
     assert normalize_name("  Tower   of London ") == "tower of london"
+
+
+def test_extracts_place_id() -> None:
+    messages = [
+        _ai_call("search_places", {"categories": ["tourism.attraction"]}, "c1"),
+        _tool(
+            "search_places",
+            _collection(
+                _feature(
+                    "Tower",
+                    place_id="abc123",
+                    categories=["tourism.attraction"],
+                )
+            ),
+            "c1",
+        ),
+    ]
+
+    place = places_from_tool_messages(messages)[0]
+
+    assert place.place_id == "abc123"
+
+
+def test_extracts_place_id_is_optional() -> None:
+    messages = [
+        _ai_call("search_places", {"categories": ["tourism.attraction"]}, "c1"),
+        _tool(
+            "search_places",
+            _collection(_feature("Tower", categories=["tourism.attraction"])),
+            "c1",
+        ),
+    ]
+
+    place = places_from_tool_messages(messages)[0]
+
+    assert place.place_id is None
+
+
+def _details_feature(properties: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "Feature", "properties": properties}
+
+
+def test_place_details_returns_available_fields() -> None:
+    data = _collection(
+        _details_feature(
+            {
+                "place_id": "abc",
+                "name": "Museum",
+                "categories": ["entertainment.museum"],
+                "formatted": "1 Main St, London",
+                "lat": 51.5,
+                "lon": -0.12,
+                "website": "https://museum.example",
+                "opening_hours": "Mo-Fr 09:00-17:00",
+                "contact": {"phone": "+44 20 0000", "email": "hi@museum.example"},
+                "wikipedia": "https://en.wikipedia.org/wiki/Museum",
+            }
+        )
+    )
+
+    details = place_details_from_response(data, "requested-id")
+
+    assert details is not None
+    assert details.place_id == "abc"
+    assert details.name == "Museum"
+    assert details.category == "entertainment.museum"
+    assert details.address == "1 Main St, London"
+    assert details.latitude == 51.5
+    assert details.longitude == -0.12
+    assert details.website == "https://museum.example"
+    assert details.opening_hours == "Mo-Fr 09:00-17:00"
+    assert details.phone == "+44 20 0000"
+    assert details.email == "hi@museum.example"
+    assert details.wikipedia == "https://en.wikipedia.org/wiki/Museum"
+
+
+def test_place_details_only_sets_present_fields() -> None:
+    data = _collection(_details_feature({"name": "Mystery"}))
+
+    details = place_details_from_response(data, "requested-id")
+
+    assert details is not None
+    assert details.place_id == "requested-id"
+    assert details.name == "Mystery"
+    assert details.category is None
+    assert details.address is None
+    assert details.latitude is None
+    assert details.longitude is None
+    assert details.website is None
+    assert details.opening_hours is None
+    assert details.phone is None
+    assert details.email is None
+    assert details.wikipedia is None
+
+
+def test_place_details_uses_geometry_coordinates() -> None:
+    data = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"name": "Located"},
+                "geometry": {"type": "Point", "coordinates": [-0.12, 51.5]},
+            }
+        ],
+    }
+
+    details = place_details_from_response(data, "id")
+
+    assert details is not None
+    assert details.longitude == -0.12
+    assert details.latitude == 51.5
+
+
+def test_place_details_address_falls_back_to_address_lines() -> None:
+    data = _collection(
+        _details_feature(
+            {
+                "name": "Addr",
+                "address_line1": "1 Main St",
+                "address_line2": "London",
+            }
+        )
+    )
+
+    details = place_details_from_response(data, "id")
+
+    assert details is not None
+    assert details.address == "1 Main St, London"
+
+
+def test_place_details_drops_out_of_range_coordinates() -> None:
+    data = _collection(_details_feature({"name": "Bad", "lat": 999, "lon": 999}))
+
+    details = place_details_from_response(data, "id")
+
+    assert details is not None
+    assert details.latitude is None
+    assert details.longitude is None
+
+
+def test_place_details_returns_none_without_features() -> None:
+    assert place_details_from_response({"features": []}, "id") is None
+    assert place_details_from_response({}, "id") is None
+    assert place_details_from_response("nonsense", "id") is None
+    assert place_details_from_response({"features": ["x"]}, "id") is None

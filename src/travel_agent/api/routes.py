@@ -1,14 +1,17 @@
 """Travel planning REST API routes."""
 
 import logging
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 from fastapi.responses import StreamingResponse
 
 from travel_agent.api.streaming import stream_progress
 from travel_agent.graph import graph as compiled_graph
-from travel_agent.schemas import TravelPlan, TravelRequest
+from travel_agent.integrations.geoapify import GeoapifyClient, GeoapifyError
+from travel_agent.places import place_details_from_response
+from travel_agent.schemas import PlaceDetails, TravelPlan, TravelRequest
 from travel_agent.state import create_initial_state
 from travel_agent.tracing import run_config
 
@@ -17,6 +20,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["trips"])
 
 PLANNING_FAILED_DETAIL = "Travel planning failed. Please try again later."
+PLACE_DETAILS_FAILED_DETAIL = "Place details are unavailable. Please try again later."
+PLACE_ID_MAX_LENGTH = 256
 
 
 def get_graph() -> Any:
@@ -26,6 +31,25 @@ def get_graph() -> Any:
     without touching the real one.
     """
     return compiled_graph
+
+
+async def get_geoapify_client() -> AsyncIterator[GeoapifyClient]:
+    """Yield a Geoapify client for a single request and close it afterwards.
+
+    Exposed as a dependency so tests can inject a fake without a real API key or
+    network access.
+    """
+    try:
+        client = GeoapifyClient()
+    except GeoapifyError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=PLACE_DETAILS_FAILED_DETAIL,
+        ) from None
+    try:
+        yield client
+    finally:
+        await client.aclose()
 
 
 @router.post("/trips", response_model=TravelPlan)
@@ -86,3 +110,38 @@ async def stream_trip(
             "Connection": "keep-alive",
         },
     )
+
+
+@router.get(
+    "/places/{place_id}",
+    response_model=PlaceDetails,
+    response_model_exclude_none=True,
+    tags=["places"],
+)
+async def get_place_details(
+    place_id: Annotated[str, Path(min_length=1, max_length=PLACE_ID_MAX_LENGTH)],
+    client: Annotated[GeoapifyClient, Depends(get_geoapify_client)],
+) -> PlaceDetails:
+    """Return on-demand Geoapify details for a single place id.
+
+    Read-only: only the fields Geoapify actually returned are included, and every
+    other field is omitted from the response. A response with no usable feature
+    yields ``404``; a provider failure yields a generic ``502`` without exposing
+    internal details.
+    """
+    try:
+        data = await client.place_details(place_id)
+    except GeoapifyError:
+        logger.warning("Geoapify place details lookup failed.")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=PLACE_DETAILS_FAILED_DETAIL,
+        ) from None
+
+    details = place_details_from_response(data, place_id)
+    if details is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Place details were not found.",
+        )
+    return details
