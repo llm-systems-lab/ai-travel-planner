@@ -9,14 +9,14 @@ from mcp.server.mcpserver import Context
 from travel_agent.integrations.geoapify import AIRPORT_CATEGORY, GeoapifyError
 from travel_agent.mcp_servers.travel_discovery.server import (
     AIRPORT_SEARCH_RADIUS_METERS,
+    DEFAULT_PLACES_LIMIT,
     MAX_AIRPORT_CODES,
+    PLACE_SEARCH_RADIUS_METERS,
     airport_from_feature,
     airports_from_response,
     geocode,
     search_airports,
-    search_attractions,
     search_places,
-    search_restaurants,
     server,
     valid_iata_codes,
 )
@@ -42,8 +42,6 @@ async def test_tools_are_registered() -> None:
 
     assert names == {
         "geocode",
-        "search_attractions",
-        "search_restaurants",
         "search_places",
         "search_airports",
     }
@@ -68,38 +66,6 @@ async def test_geocode_calls_client() -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_attractions_calls_client() -> None:
-    client = AsyncMock()
-    client.search_places.return_value = {"features": []}
-    ctx = _context(client)
-
-    result = await search_attractions(
-        ctx=ctx, latitude=48.8584, longitude=2.2945, radius=1000
-    )
-
-    assert result == {"features": []}
-    client.search_places.assert_awaited_once_with(
-        48.8584, 2.2945, ("tourism.attraction",), 1000
-    )
-
-
-@pytest.mark.asyncio
-async def test_search_restaurants_calls_client() -> None:
-    client = AsyncMock()
-    client.search_places.return_value = {"features": []}
-    ctx = _context(client)
-
-    result = await search_restaurants(
-        ctx=ctx, latitude=48.8584, longitude=2.2945, radius=500
-    )
-
-    assert result == {"features": []}
-    client.search_places.assert_awaited_once_with(
-        48.8584, 2.2945, ("catering.restaurant",), 500
-    )
-
-
-@pytest.mark.asyncio
 async def test_search_places_forwards_categories() -> None:
     client = AsyncMock()
     client.search_places.return_value = {"features": []}
@@ -111,12 +77,36 @@ async def test_search_places_forwards_categories() -> None:
         longitude=2.2945,
         categories=["catering.cafe", "catering.bar"],
         radius=750,
+        limit=40,
     )
 
     assert result == {"features": []}
     client.search_places.assert_awaited_once_with(
-        48.8584, 2.2945, ["catering.cafe", "catering.bar"], 750
+        48.8584, 2.2945, ["catering.cafe", "catering.bar"], 750, 40
     )
+
+
+@pytest.mark.asyncio
+async def test_search_places_uses_wide_default_radius_and_limit() -> None:
+    client = AsyncMock()
+    client.search_places.return_value = {"features": []}
+    ctx = _context(client)
+
+    await search_places(
+        ctx=ctx,
+        latitude=48.8584,
+        longitude=2.2945,
+        categories="tourism.attraction",
+    )
+
+    client.search_places.assert_awaited_once_with(
+        48.8584,
+        2.2945,
+        "tourism.attraction",
+        PLACE_SEARCH_RADIUS_METERS,
+        DEFAULT_PLACES_LIMIT,
+    )
+    assert PLACE_SEARCH_RADIUS_METERS > 5_000
 
 
 @pytest.mark.asyncio

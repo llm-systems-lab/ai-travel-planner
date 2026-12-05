@@ -155,6 +155,7 @@ class HotelOption(BaseModel):
     check_in_date: date
     check_out_date: date
     amenities: list[str] = Field(default_factory=list)
+    images: list[str] = Field(default_factory=list)
     website_url: str | None = None
     booking_url: str | None = None
     latitude: Latitude | None = None

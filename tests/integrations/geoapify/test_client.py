@@ -93,6 +93,65 @@ async def test_search_places_accepts_string_categories() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_places_forwards_limit() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        await client.search_places(
+            latitude=48.8584,
+            longitude=2.2945,
+            categories="tourism.attraction",
+            radius=500,
+            limit=40,
+        )
+
+    assert captured["limit"] == "40"
+
+
+@pytest.mark.asyncio
+async def test_search_places_clamps_limit_to_api_range() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        await client.search_places(
+            latitude=48.8584,
+            longitude=2.2945,
+            categories="tourism.attraction",
+            radius=500,
+            limit=10_000,
+        )
+
+    assert captured["limit"] == "500"
+
+
+@pytest.mark.asyncio
+async def test_search_places_omits_limit_when_not_given() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        await client.search_places(
+            latitude=48.8584,
+            longitude=2.2945,
+            categories="tourism.attraction",
+            radius=500,
+        )
+
+    assert "limit" not in captured
+
+
+@pytest.mark.asyncio
 async def test_valid_museum_category_is_accepted_and_sent() -> None:
     captured: dict[str, str] = {}
 

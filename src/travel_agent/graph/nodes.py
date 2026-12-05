@@ -35,7 +35,11 @@ from travel_agent.hotels import (
 from travel_agent.hotels import (
     extract_hotels,
 )
-from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, RESTAURANT_CATEGORIES
+from travel_agent.integrations.geoapify import (
+    CULTURE_CATEGORY,
+    MUSEUM_CATEGORY,
+    RESTAURANT_CATEGORIES,
+)
 from travel_agent.itinerary import (
     _end_minutes,
     _start_minutes,
@@ -51,6 +55,7 @@ from travel_agent.places import (
     merge_places,
     normalize_name,
     place_status_note,
+    target_place_count,
 )
 from travel_agent.schemas import (
     DailyWeather,
@@ -83,7 +88,10 @@ PROJECT_ROOT = project_root()
 
 NOTIFICATION_SERVER_MODULE = "travel_agent.mcp_servers.travel_notification.server"
 
-MAX_PLACES_IN_PROMPT = 15
+# Upper bound on the number of researched places handed to the itinerary agent.
+# The actual limit scales with the trip length (see ``_place_prompt_limit``) so a
+# longer trip is not truncated to the same tiny set as a weekend break.
+MAX_PLACES_IN_PROMPT = 60
 MAX_ITINERARY_ATTEMPTS = 3
 MAX_ITINERARY_CORRECTIONS = 2
 MAX_RETRY_DELAY_SECONDS = 60.0
@@ -130,6 +138,12 @@ def _destination_prompt(request: TravelRequest) -> str:
         if food_requested
         else "Include restaurants only if they suit the request. "
     )
+    restaurant_search_guidance = (
+        "Since the traveller is interested in food, include "
+        if food_requested
+        else "Include "
+    )
+    target = target_place_count(len(_trip_dates(request)))
     return (
         "Research the destination for this trip.\n\n"
         f"Travel request:\n{request.model_dump_json(indent=2)}\n\n"
@@ -142,8 +156,17 @@ def _destination_prompt(request: TravelRequest) -> str:
         "Use the interests to decide which attractions, museums, historic "
         "buildings, landmarks and restaurants to search for, and to select the "
         "most relevant places.\n\n"
-        "Resolve the destination coordinates, then find attractions and "
-        "restaurants. Retrieve the weather forecast with `get_weather_forecast` "
+        "Resolve the destination coordinates, then research places with the "
+        "single `search_places` tool. Run sightseeing searches with the "
+        "sightseeing categories. "
+        f"{restaurant_search_guidance}"
+        "restaurant searches with the restaurant categories only when "
+        "appropriate, and never mix the two in one call. Use the default wide "
+        "radius (omit `radius`) so attractions beyond the city centre are "
+        "included. Aim "
+        f"for about {target} places in total (roughly 3-5 per trip day) and pass "
+        f"`limit={target}` to `search_places`.\n\n"
+        "Retrieve the weather forecast with `get_weather_forecast` "
         "for the destination coordinates and the exact trip dates: "
         f"start_date={request.departure_date.isoformat()} and "
         f"end_date={request.return_date.isoformat()}. Do not use any other dates. "
@@ -247,11 +270,17 @@ _NEUTRAL_RATING = 0.5
 # Places below this score are dropped from the itinerary prompt.
 _MIN_RELEVANCE_SCORE = 0.15
 
-# Category prior: museums and attractions are the primary sightseeing value,
-# restaurants are meal stops, generic artwork is weakest, unknown is neutral.
+# Category prior: museums, attractions and historic sights are the primary
+# sightseeing value, cultural venues are close behind, restaurants are meal
+# stops, generic artwork is weakest, unknown is neutral. Matching is
+# prefix-aware (see ``_category_prior``), so leaf categories such as
+# ``tourism.sights.castle`` inherit their parent's prior.
 _CATEGORY_PRIORS = {
     MUSEUM_CATEGORY: 1.0,
     _ATTRACTION_CATEGORY: 1.0,
+    "tourism.sights": 1.0,
+    "heritage": 0.9,
+    CULTURE_CATEGORY: 0.9,
     _RESTAURANT_CATEGORY: 0.8,
     _ARTWORK_CATEGORY: 0.2,
 }
@@ -269,8 +298,8 @@ _ARTWORK_MATCHED_PENALTY = 0.1
 _INTEREST_CATEGORY_MAP = {
     "museum": MUSEUM_CATEGORY,
     "museums": MUSEUM_CATEGORY,
-    "gallery": MUSEUM_CATEGORY,
-    "galleries": MUSEUM_CATEGORY,
+    "gallery": CULTURE_CATEGORY,
+    "galleries": CULTURE_CATEGORY,
     "art": _ARTWORK_CATEGORY,
     "arts": _ARTWORK_CATEGORY,
     "artwork": _ARTWORK_CATEGORY,
@@ -457,7 +486,22 @@ def _normalized_rating(place: Place) -> float:
 
 
 def _category_prior(place: Place) -> float:
-    return _CATEGORY_PRIORS.get(place.category, _DEFAULT_CATEGORY_PRIOR)
+    """Return the category prior, matching leaf categories to their parent.
+
+    A category contributes its own prior or, when it is a leaf (for example
+    ``tourism.sights.castle``), the prior of its nearest configured ancestor.
+    The most specific match wins so ``tourism.attraction.artwork`` keeps its low
+    artwork prior instead of inheriting the attraction prior.
+    """
+    category = place.category.lower()
+    matches = [
+        key
+        for key in _CATEGORY_PRIORS
+        if category == key or category.startswith(key + ".")
+    ]
+    if not matches:
+        return _DEFAULT_CATEGORY_PRIOR
+    return _CATEGORY_PRIORS[max(matches, key=len)]
 
 
 def _relevance_score(place: Place, terms: list[str]) -> float:
@@ -616,6 +660,17 @@ def _cohesive_selection(
     return selected, clusters
 
 
+def _place_prompt_limit(request: TravelRequest) -> int:
+    """Return how many places to hand the itinerary agent for this trip.
+
+    Scales with the trip length (roughly 3-5 places per day, see
+    :func:`travel_agent.places.target_place_count`) so a longer trip keeps more
+    of its researched places instead of being truncated to a fixed small set,
+    bounded by :data:`MAX_PLACES_IN_PROMPT`.
+    """
+    return min(target_place_count(len(_trip_dates(request))), MAX_PLACES_IN_PROMPT)
+
+
 def _select_places_detailed(
     places: list[Place], interests: list[str], limit: int = MAX_PLACES_IN_PROMPT
 ) -> PlaceSelection:
@@ -704,7 +759,11 @@ def _itinerary_prompt(
     """Build a compact itinerary prompt from research summaries."""
     request = state["request"]
     if selection is None:
-        selection = _select_places_detailed(state.get("places", []), request.interests)
+        selection = _select_places_detailed(
+            state.get("places", []),
+            request.interests,
+            limit=_place_prompt_limit(request),
+        )
     selection_pairs = zip(selection.places, selection.clusters, strict=True)
     place_summaries = [
         _place_summary(place, cluster) for place, cluster in selection_pairs
@@ -739,7 +798,12 @@ def _itinerary_prompt(
         f"{json.dumps(payload, indent=2)}\n\n"
         "Spread the researched places across all usable trip days, group nearby "
         "places together, avoid unnecessary backtracking and leave realistic "
-        "breaks for meals and travel. Set each activity's `duration_minutes` "
+        "breaks for meals and travel. Aim for roughly 3 to 5 activities on each "
+        "full day, and never leave an intermediate day empty while researched "
+        "places are still available; distribute the available places instead of "
+        "overloading one day. If there are genuinely not enough suitable places "
+        "for every day, say so in the notes instead of inventing activities. "
+        "Set each activity's `duration_minutes` "
         "(use a place's `estimated_visit_duration_minutes` when provided). "
         "Use only the researched places above as activities. Do not add "
         "walking, taxi or travel entries as activities, and do not calculate "
@@ -1531,7 +1595,9 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
 
     request = state["request"]
     places = state.get("places", [])
-    selection = _select_places_detailed(places, request.interests)
+    selection = _select_places_detailed(
+        places, request.interests, limit=_place_prompt_limit(request)
+    )
 
     try:
         agent = await create_itinerary_agent()

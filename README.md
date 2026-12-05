@@ -65,16 +65,21 @@ Implemented in this repository:
   flight + hotel candidate combinations (at most 15), then a tool-less Selection Agent picks
   one. Python validates the returned id and always falls back to a deterministic quality
   choice when the model is unavailable, errors, or returns an invalid or over-budget choice.
-- **Budget as a hard ceiling.** When a `total_budget` is set, only combinations whose
-  comparable total is within it are eligible; if nothing fits, the cheapest available
-  combination is selected and the plan reports that the budget could not be met. Leaving
-  budget unspent is never penalised.
+- **Budget as a hard ceiling for the selection.** When a `total_budget` is set, only
+  flight + hotel combinations whose comparable total is within it are eligible for the
+  Selection Agent; if nothing fits, the cheapest available combination is selected and the
+  plan reports that the budget could not be met. Leaving budget unspent is never penalised.
+  The returned hotels are grouped by the remaining budget (up to 3 within budget, 2 within
+  30% above it, and 2 further above it, capped at 7), with empty groups omitted and the
+  within-budget (or cheapest fallback) hotel always selected.
 - **Deterministic parsing and guardrails around the LLM**, using the actual provider
   responses:
   - `flights.py` re-parses the SerpApi flight response into `FlightOption` records and
     scores them for quality.
-  - `hotels.py` re-parses hotel properties and scores them for quality.
-  - `places.py` re-extracts Geoapify places and merges/deduplicates them.
+  - `hotels.py` re-parses hotel properties and scores them for quality, preserves verified
+    hotel photo URLs, and groups hotels into budget tiers.
+  - `places.py` re-extracts Geoapify places, merges/deduplicates them, and sizes the
+    research target to the trip length (roughly 3-5 places per day).
   - `weather.py` re-parses the Open-Meteo forecast.
   - `itinerary.py` validates the itinerary (times, overlaps, coordinates) with a bounded
     correction loop.
@@ -155,12 +160,17 @@ unavailable, an invalid id, or an over-budget choice — the deterministic quali
 is used instead, so the budget ceiling is always enforced. Rate limits are not retried for
 the Selection Agent (it falls back immediately).
 
+Independently of the candidate selection, the returned `hotel_options` are grouped by the
+remaining budget: up to 3 hotels within budget, up to 2 within 30% above it, and up to 2
+further above it (at most 7 in total). Empty groups are omitted, a hotel never appears
+twice, and the selected hotel is always included and listed first.
+
 ### Agents (Google Gemini)
 
 | Agent | Module | Responsibility | Tools |
 |---|---|---|---|
 | Transport Agent | `agents/transport.py` | Flights and hotels | `travel-discovery_geocode`, `travel-discovery_search_airports`, `travel-search_search_flights`, `travel-search_search_hotels` |
-| Destination Agent | `agents/destination.py` | Attractions, restaurants, other places, weather | `geocode`, `search_attractions`, `search_restaurants`, `search_places`, `get_weather_forecast` |
+| Destination Agent | `agents/destination.py` | Attractions, restaurants, other places, weather | `geocode`, `search_places`, `get_weather_forecast` |
 | Itinerary Agent | `agents/itinerary.py` | Day-by-day plan (no external tools) | — |
 | Selection Agent | `agents/selection.py` | Picks the best flight + hotel combination from Python-built candidates (no external tools) | — |
 
@@ -178,7 +188,7 @@ servers run as separate subprocesses using stdio transport.
 | MCP server | Module | Tools | Backed by |
 |---|---|---|---|
 | Travel Search | `mcp_servers/travel_search/server.py` | `search_flights`, `search_hotels` | SerpApi |
-| Travel Discovery | `mcp_servers/travel_discovery/server.py` | `geocode`, `search_airports`, `search_attractions`, `search_restaurants`, `search_places` | Geoapify |
+| Travel Discovery | `mcp_servers/travel_discovery/server.py` | `geocode`, `search_airports`, `search_places` | Geoapify |
 | Travel Conditions | `mcp_servers/travel_conditions/server.py` | `get_weather_forecast` | Open-Meteo |
 | Travel Geography | `mcp_servers/travel_geography/server.py` | `get_directions`, `get_distance_matrix` | OpenRouteService |
 | Travel Notification | `mcp_servers/travel_notification/server.py` | `send_travel_plan` | Telegram Bot API |
@@ -187,8 +197,10 @@ servers run as separate subprocesses using stdio transport.
 
 - **Google Gemini** — the LLM for all four agents (model from `GEMINI_MODEL`).
 - **SerpApi** — Google Flights and Google Hotels.
-- **Geoapify** — geocoding and place search (attractions, restaurants, museums,
-  airports). Category identifiers are validated against an explicit allowlist before any
+- **Geoapify** — geocoding and place search (attractions, historic sights, museums,
+  galleries, restaurants, airports). Place search uses one configurable
+  `search_places` tool over a wide radius; the number of results scales with the trip
+  length. Category identifiers are validated against an explicit allowlist before any
   request is made.
 - **OpenRouteService** — walking directions and distance matrices used to validate and
   enrich the itinerary.
@@ -446,7 +458,8 @@ Key points:
   For round trips the return leg lives on the same `FlightOption` via the `return_*` fields;
   an option is only shown when it is a complete round trip (or a valid one-way when that
   applies). Hotel prices carry the currency the provider actually used, and `currency` is
-  `null` rather than guessed when it cannot be established reliably.
+  `null` rather than guessed when it cannot be established reliably. Hotel options may
+  carry verified `images` (absolute URLs only) when the provider returned photos.
 - **`estimated_total_cost`** — the selected flight price plus the selected hotel total. It
   is `null` when either selected option or price is missing, or when the two prices are not
   both in the requested currency (no conversion is applied); `notes` explains why.
@@ -594,7 +607,7 @@ scripts, so avoid unnecessary runs.
 |---|---|---|
 | **Google Gemini** | The free tier is **rate-limited** (requests per minute/day and tokens) with limits that vary by model and region. Requests over the limit return HTTP `429`. | Bursty or repeated planning runs can be throttled. A run makes one call per research/planning agent plus at most one Selection call (skipped when fewer than two eligible candidates exist); the Selection Agent is not retried on `429` and falls back immediately. When another agent call is throttled, that branch degrades to a partial result with a note instead of failing the whole plan. A lower `GEMINI_MODEL` or slower cadence helps; the paid tier raises limits. |
 | **SerpApi** | The free plan includes a small number of Google searches per month (documented around 100 at the time of writing). Each flight search and each hotel search consumes searches. | Only a few complete planning runs per month on the free plan. Prefer running the unit tests (mocked) over the end-to-end smoke script during development. |
-| **Geoapify** | The free plan is credit-based with a daily allowance; each places/geocoding request consumes credits. | Each planning run performs several destination searches (attractions, restaurants, other places, geocoding, airports). Heavy testing can exhaust the daily allowance and cause destination research to return partial or empty results. |
+| **Geoapify** | The free plan is credit-based with a daily allowance; each places/geocoding request consumes credits. | Each planning run performs several destination searches (wide-radius place searches for sightseeing and restaurants, plus geocoding and airports). Heavy testing can exhaust the daily allowance and cause destination research to return partial or empty results. |
 | **OpenRouteService** | The free plan has limited daily requests and lower rate limits than paid tiers. | If the routing quota is exhausted, walking routes/durations cannot be computed. The itinerary is still produced, but walk legs are omitted and the affected days are reported as unrouted (`route data unavailable`) rather than with fabricated distances. |
 | **Open-Meteo** | No API key, but the forecast **horizon is limited** to a short range (the app's weather tool defaults to a 7-day window; the API supports up to 16 days). | Trips further in the future have no forecast. The plan reports `forecast_available: false` (or omits weather) rather than inventing data. This is a data-availability limit, not an error. |
 | **Render (free web service)** | Free instances **spin down after a period of inactivity** and cold-start on the next request; free instance-hours and bandwidth are limited; there is no persistent disk. | The first request after idle is slow (cold start) on top of the already long, synchronous planning call. Combined with `POST /api/v1/trips`, the caller may wait a long time; use the `/health` endpoint for probing and expect cold starts. |
@@ -631,6 +644,6 @@ Design consequences that follow from these limits (implemented behavior):
 - **The `ai-travel-planner` console entry point** in `pyproject.toml` points at a module
   (`ai_travel_planner`) that does not exist in this repository; run the app with `uvicorn`
   as shown above.
-- **`PROJECT_CONTEXT.md`** is an internal development-context document. It contains design
-  intent and some forward-looking notes that are not all implemented; treat the source code
-  and this README as the source of truth for current behavior.
+- **`AGENTS.md`** is the agent-facing development-context document. `README.md` remains the
+  user-facing guide; treat the source code, `README.md`, and `AGENTS.md` as the source of
+  truth for current behavior.

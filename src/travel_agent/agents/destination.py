@@ -1,9 +1,9 @@
 """Destination Agent: attractions, restaurants and weather research.
 
 The agent reuses the existing Travel Discovery MCP Server (``geocode``,
-``search_attractions``, ``search_restaurants``, ``search_places``) and Travel
-Conditions MCP Server (``get_weather_forecast``) through the installed LangChain
-MCP adapter (:class:`langchain.mcp.MCPAdapter`, built on FastMCP).
+``search_places``) and Travel Conditions MCP Server (``get_weather_forecast``)
+through the installed LangChain MCP adapter (:class:`langchain.mcp.MCPAdapter`,
+built on FastMCP).
 """
 
 import os
@@ -16,7 +16,13 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
-from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
+from travel_agent.integrations.geoapify import (
+    CULTURE_CATEGORY,
+    MUSEUM_CATEGORY,
+    RESTAURANT_CATEGORIES,
+    SIGHTSEEING_CATEGORIES,
+    SUPPORTED_CATEGORIES,
+)
 from travel_agent.paths import project_root
 from travel_agent.schemas import Place, WeatherForecast
 
@@ -27,14 +33,18 @@ TRAVEL_CONDITIONS_SERVER = "travel-conditions"
 
 EXPECTED_TOOL_NAMES = (
     "geocode",
-    "search_attractions",
-    "search_restaurants",
     "search_places",
     "get_weather_forecast",
 )
 
 _SUPPORTED_CATEGORIES_TEXT = ", ".join(
     f"`{category}`" for category in sorted(SUPPORTED_CATEGORIES)
+)
+_SIGHTSEEING_CATEGORIES_TEXT = ", ".join(
+    f"`{category}`" for category in SIGHTSEEING_CATEGORIES
+)
+_RESTAURANT_CATEGORIES_TEXT = ", ".join(
+    f"`{category}`" for category in RESTAURANT_CATEGORIES
 )
 
 
@@ -49,8 +59,7 @@ class DestinationResponse(BaseModel):
 SYSTEM_PROMPT = (
     "You are the Destination Agent for an AI travel planner. You are "
     "responsible exclusively for researching the destination using only the "
-    "provided tools: `geocode`, `search_attractions`, `search_restaurants`, "
-    "`search_places` and `get_weather_forecast`.\n\n"
+    "provided tools: `geocode`, `search_places` and `get_weather_forecast`.\n\n"
     "Rules:\n"
     "- Start by geocoding the destination to obtain its coordinates, then use "
     "those coordinates for place and weather searches.\n"
@@ -67,12 +76,19 @@ SYSTEM_PROMPT = (
     "museums.\n"
     "- Return restaurants only when local food is among the interests or "
     "restaurants are otherwise appropriate to the request.\n"
-    "- Research attractions with `search_attractions` and restaurants with "
-    "`search_restaurants`; use `search_places` for other place categories.\n"
+    "- Search with the single `search_places` tool. Run sightseeing searches "
+    f"with these categories: {_SIGHTSEEING_CATEGORIES_TEXT}. Run restaurant "
+    f"searches separately with these categories: {_RESTAURANT_CATEGORIES_TEXT}; "
+    "never mix restaurant and sightseeing categories in one call.\n"
+    "- Use the default search radius (omit `radius`) so a wide area around the "
+    "destination is covered, not only the city centre.\n"
+    "- Aim for roughly 3 to 5 suitable places per trip day; the request gives "
+    "the exact `limit` to pass to `search_places`. Do not artificially inflate "
+    "the results with weak or irrelevant places.\n"
     f"- Use only these supported Geoapify categories: {_SUPPORTED_CATEGORIES_TEXT}. "
     "Never invent or guess Geoapify category identifiers.\n"
-    f"- When searching for museums, use the `{MUSEUM_CATEGORY}` category with "
-    "`search_places`.\n"
+    f"- When searching for museums, include the `{MUSEUM_CATEGORY}` category; "
+    f"for galleries and cultural venues, include `{CULTURE_CATEGORY}`.\n"
     "- Retrieve the weather forecast for the destination with "
     "`get_weather_forecast` for the requested dates.\n"
     "- Use the exact destination and dates from the request; never silently "

@@ -12,7 +12,13 @@ from decimal import Decimal
 from typing import Any
 
 from travel_agent.flights import flight_quality_scores
-from travel_agent.hotels import MAX_HOTELS, hotel_quality_scores
+from travel_agent.hotels import (
+    MAX_HOTELS,
+    dedupe_hotels,
+    flatten_budget_tiers,
+    group_hotels_by_budget,
+    hotel_quality_scores,
+)
 from travel_agent.schemas import FlightOption, HotelOption, Place, TravelRequest
 
 # Upper bound on the number of combinations offered to the Selection Agent, to
@@ -65,41 +71,6 @@ def _remaining_hotel_budget(
     return Decimal(str(request.total_budget)) - flight.price
 
 
-def _affordable_hotel_indices(
-    hotels: list[HotelOption], remaining: Decimal, currency: str
-) -> list[int]:
-    """Indices of hotels whose total stay price fits the remaining budget.
-
-    Only hotels priced in ``currency`` with a known total stay price are
-    considered; missing prices and prices in other currencies are never compared
-    with the budget.
-    """
-    return [
-        index
-        for index, hotel in enumerate(hotels)
-        if hotel.currency == currency
-        and hotel.price_total is not None
-        and hotel.price_total <= remaining
-    ]
-
-
-def _cheapest_hotel_index(hotels: list[HotelOption], currency: str) -> int | None:
-    """Index of the cheapest hotel comparable with the budget, or ``None``.
-
-    Only hotels priced in ``currency`` with a known total stay price are
-    eligible, so unknown or differently-priced hotels are never compared.
-    """
-    best_index: int | None = None
-    best_price: Decimal | None = None
-    for index, hotel in enumerate(hotels):
-        if hotel.currency != currency or hotel.price_total is None:
-            continue
-        if best_price is None or hotel.price_total < best_price:
-            best_price = hotel.price_total
-            best_index = index
-    return best_index
-
-
 def _best_quality(candidates: list[tuple[Decimal, float, int, int]]) -> tuple[int, int]:
     """Pick the highest-quality candidate; break ties by lower total, then order."""
     best = max(
@@ -144,13 +115,14 @@ def select_transport_options(
     The returned lists put the chosen combination first, then the remaining
     options by quality; hotels are capped at :data:`MAX_HOTELS`.
 
-    After the flight is chosen, the returned hotels are additionally filtered to
-    those whose total stay price fits the remaining budget (``total_budget``
-    minus the selected round-trip flight price). This happens only when that
-    remaining budget is known and comparable to the hotel prices; otherwise the
-    previous list is kept. When no hotel fits, the cheapest comparable hotel is
-    kept as a fallback and a note explains. Nightly rates are never used, and
-    hotels with missing or other-currency prices are never compared.
+    After the flight is chosen, the returned hotels are additionally grouped by
+    the remaining budget (``total_budget`` minus the selected round-trip flight
+    price): up to 3 within budget, up to 2 at most 30% above budget and up to 2
+    more than 30% above budget. This happens only when that remaining budget is
+    known and comparable to the hotel prices; otherwise all hotels are shown
+    best-first. The selected hotel is always included and kept first. Nightly
+    rates are never used, and hotels with missing or other-currency prices are
+    never compared or tiered.
     """
     flights = list(flights)
     hotels = list(hotels)
@@ -210,33 +182,48 @@ def select_transport_options(
     )
     remaining = _remaining_hotel_budget(selected_flight, request)
 
+    # Preference order (best quality first) is the base order for both modes.
+    ranked_indices = sorted(
+        range(len(hotels)), key=lambda index: (-hotel_scores[index], index)
+    )
+
     if remaining is None:
         # The remaining budget is unknown (no budget, an incomplete round trip or
-        # an incomparable flight price), so no hotel is hidden: the previous
-        # behaviour is preserved and the limitation is reported elsewhere.
-        hotel_indices = list(range(len(hotels)))
+        # an incomparable flight price), so hotels are not tiered or hidden: they
+        # are shown best-first, capped at MAX_HOTELS, as before.
+        ordered_hotels = [hotels[index] for index in ranked_indices][:MAX_HOTELS]
     else:
-        hotel_indices = _affordable_hotel_indices(hotels, remaining, currency)
-        if not hotel_indices:
-            fallback_index = _cheapest_hotel_index(hotels, currency)
-            if fallback_index is not None:
-                hotel_indices = [fallback_index]
-                notes.append(
-                    "No available accommodation fits the remaining budget of "
-                    f"{remaining} {currency} after the selected flight "
-                    f"({selected_flight.price} {currency}); the cheapest available "
-                    f"hotel ({hotels[fallback_index].price_total} {currency}) is "
-                    "shown instead."
-                )
-            else:
-                # Nothing comparable to fall back to; keep the previous list.
-                hotel_indices = list(range(len(hotels)))
+        ordered_hotels = flatten_budget_tiers(
+            group_hotels_by_budget(
+                [hotels[index] for index in ranked_indices], remaining, currency
+            )
+        )
 
-    ordered_hotel_indices = sorted(
-        hotel_indices,
-        key=lambda index: (index != chosen_hotel_index, -hotel_scores[index], index),
-    )[:MAX_HOTELS]
-    ordered_hotels = [hotels[index] for index in ordered_hotel_indices]
+    # Keep the deterministically chosen hotel first, and always include it so the
+    # returned list and ``selected_hotel`` can never disagree.
+    preferred = hotels[chosen_hotel_index] if chosen_hotel_index is not None else None
+    if preferred is not None:
+        rest = [hotel for hotel in ordered_hotels if hotel is not preferred]
+        ordered_hotels = [preferred, *rest][:MAX_HOTELS]
+
+    # Collapse any duplicate provider records that survived tiering so the same
+    # hotel is never listed twice, then decide the budget note from the hotels
+    # actually returned rather than from the pre-dedupe grouping.
+    ordered_hotels = dedupe_hotels(ordered_hotels)[:MAX_HOTELS]
+
+    if remaining is not None and not any(
+        hotel.currency == currency
+        and hotel.price_total is not None
+        and hotel.price_total <= remaining
+        for hotel in ordered_hotels
+    ):
+        notes.append(
+            "No available accommodation fits the remaining budget of "
+            f"{remaining} {currency} after the selected flight "
+            f"({selected_flight.price} {currency}); the closest alternatives "
+            "are shown, and the cheapest available hotel is used for the "
+            "cost estimate."
+        )
 
     return TransportSelection(
         flights=ordered_flights,

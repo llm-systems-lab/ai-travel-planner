@@ -11,6 +11,7 @@ from travel_agent.hotels import (
     STATUS_AVAILABLE,
     STATUS_FAILED,
     STATUS_NO_RESULTS,
+    dedupe_hotels,
     extract_hotels,
     hotel_from_property,
     hotels_from_tool_messages,
@@ -305,6 +306,98 @@ def test_hotel_from_property_extracts_fields() -> None:
     assert hotel.currency is None
     assert hotel.website_url == "https://hotel.example"
     assert hotel.booking_url == "https://booking.example/hotel"
+
+
+def test_hotel_from_property_extracts_images() -> None:
+    prop = {
+        "name": "Central Hotel",
+        "images": [
+            {
+                "thumbnail": "https://img.example/thumb.jpg",
+                "original_image": "https://img.example/full.jpg",
+            },
+            "https://img.example/third.jpg",
+        ],
+    }
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.images == [
+        "https://img.example/full.jpg",
+        "https://img.example/thumb.jpg",
+        "https://img.example/third.jpg",
+    ]
+
+
+def test_hotel_from_property_images_are_verified_urls_only() -> None:
+    prop = {
+        "name": "Central Hotel",
+        "images": [
+            {"thumbnail": "/relative/path.jpg", "original_image": "not-a-url"},
+            {"thumbnail": "https://img.example/ok.jpg"},
+            {"unexpected": "https://img.example/ignored.jpg"},
+            123,
+        ],
+    }
+
+    hotel = hotel_from_property(
+        prop, check_in_date=date(2026, 12, 15), check_out_date=date(2026, 12, 18)
+    )
+
+    assert hotel is not None
+    assert hotel.images == ["https://img.example/ok.jpg"]
+
+
+def test_hotel_from_property_images_default_to_empty() -> None:
+    hotel = hotel_from_property(
+        {"name": "Central Hotel"},
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+    )
+
+    assert hotel is not None
+    assert hotel.images == []
+
+
+def _priced_hotel(name: str, price_total: str | None) -> HotelOption:
+    return HotelOption(
+        name=name,
+        currency="EUR",
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+        price_total=Decimal(price_total) if price_total is not None else None,
+        latitude=1.0,
+        longitude=2.0,
+    )
+
+
+def test_dedupe_hotels_keeps_cheapest_priced_occurrence() -> None:
+    deduped = dedupe_hotels(
+        [_priced_hotel("Same Hotel", "400"), _priced_hotel("Same Hotel", "250")]
+    )
+
+    assert len(deduped) == 1
+    assert deduped[0].price_total == Decimal("250")
+
+
+def test_dedupe_hotels_prefers_priced_over_unpriced() -> None:
+    deduped = dedupe_hotels(
+        [_priced_hotel("Same Hotel", None), _priced_hotel("Same Hotel", "250")]
+    )
+
+    assert len(deduped) == 1
+    assert deduped[0].price_total == Decimal("250")
+
+
+def test_dedupe_hotels_keeps_distinct_hotels() -> None:
+    deduped = dedupe_hotels(
+        [_priced_hotel("Hotel A", "100"), _priced_hotel("Hotel B", "100")]
+    )
+
+    assert [hotel.name for hotel in deduped] == ["Hotel A", "Hotel B"]
 
 
 def test_hotel_from_property_explicit_currency_code() -> None:

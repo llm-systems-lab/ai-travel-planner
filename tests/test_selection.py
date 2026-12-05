@@ -7,6 +7,7 @@ import pytest
 
 from travel_agent.flights import flight_quality_scores
 from travel_agent.graph import nodes
+from travel_agent.hotels import group_hotels_by_budget
 from travel_agent.schemas import FlightOption, HotelOption, TravelRequest
 from travel_agent.selection import select_transport_options
 
@@ -377,18 +378,21 @@ def test_hotel_exactly_at_remaining_budget_is_kept() -> None:
     assert selection.selected_hotel is hotel
 
 
-def test_hotel_above_remaining_budget_is_excluded() -> None:
-    flight = round_trip("200")
-    within = make_hotel(name="Within", price_total="250")
-    over = make_hotel(name="Over", price_total="301")
+def test_hotel_above_remaining_budget_is_shown_in_a_higher_tier() -> None:
+    flight = round_trip("200")  # budget 500 -> remaining 300
+    within = make_hotel(name="Within", price_total="250", rating=4.0)
+    over = make_hotel(name="Over", price_total="301", rating=5.0)
 
     selection = select_transport_options(
         [flight], [within, over], make_request(total_budget=500.0)
     )
 
+    # 301 is within 30% of 300, so it is shown, but the within-budget hotel
+    # leads the list and is selected for the cost estimate.
     names = [hotel.name for hotel in selection.hotels]
-    assert "Within" in names
-    assert "Over" not in names
+    assert names[0] == "Within"
+    assert "Over" in names
+    assert selection.selected_hotel is within
 
 
 def test_flight_exceeding_budget_keeps_cheapest_fallback_and_warns() -> None:
@@ -400,7 +404,11 @@ def test_flight_exceeding_budget_keeps_cheapest_fallback_and_warns() -> None:
         [flight], [cheap, pricey], make_request(total_budget=500.0)
     )
 
-    assert selection.hotels == [cheap]
+    # Every hotel is over the (negative) remaining budget, so both are shown in
+    # the over-budget tier, but the cheapest is selected and reported.
+    assert selection.hotels[0] is cheap
+    assert pricey in selection.hotels
+    assert len(selection.hotels) <= 7
     assert selection.selected_hotel is cheap
     assert any("remaining budget" in note for note in selection.notes)
     assert any("cheapest available hotel" in note for note in selection.notes)
@@ -464,14 +472,18 @@ def test_total_stay_price_is_used_not_nightly_price() -> None:
         name="Within", price_total="250", price_per_night="80", rating=3.0
     )
 
+    groups = group_hotels_by_budget([high_total, within], Decimal("300"), "EUR")
+
+    # HighTotal's nightly rate (50) fits, but its total stay price (400) does
+    # not, so it belongs to a higher tier rather than within budget.
+    assert [hotel.name for hotel in groups["within_budget"]] == ["Within"]
+    assert [hotel.name for hotel in groups["over_budget"]] == ["HighTotal"]
+
     selection = select_transport_options(
         [flight], [high_total, within], make_request(total_budget=500.0)
     )
-
-    names = [hotel.name for hotel in selection.hotels]
-    # HighTotal's nightly rate (50) fits, but its total stay price (400) does not.
-    assert "Within" in names
-    assert "HighTotal" not in names
+    assert selection.hotels[0] is within
+    assert selection.selected_hotel is within
 
 
 def test_selected_hotel_always_matches_hotel_options() -> None:
@@ -491,7 +503,7 @@ def test_selected_hotel_always_matches_hotel_options() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rank_hotels_node_filters_by_remaining_budget() -> None:
+async def test_rank_hotels_node_groups_by_remaining_budget() -> None:
     flight = round_trip("200")
     within = make_hotel(name="Within", price_total="250", rating=4.0)
     over = make_hotel(name="Over", price_total="400", rating=5.0)
@@ -501,8 +513,11 @@ async def test_rank_hotels_node_filters_by_remaining_budget() -> None:
     )
 
     names = [hotel.name for hotel in update["hotel_options"]]
-    assert "Within" in names
-    assert "Over" not in names
+    # remaining = 300; Over (400) is >30% above it and still shown in a higher
+    # tier, but the within-budget hotel leads and is selected.
+    assert names[0] == "Within"
+    assert "Over" in names
+    assert update["selected_hotel"] is within
     assert update["selected_hotel"] in update["hotel_options"]
 
 
@@ -520,10 +535,12 @@ def test_round_trip_with_return_is_trusted_for_remaining_budget() -> None:
         [flight], [within, over], make_request(total_budget=500.0)
     )
 
-    # remaining = 500 - 200 = 300.
+    # remaining = 500 - 200 = 300. The budget is known, so hotels are tiered:
+    # Within is within budget and leads; Over (>30% above 300) is a higher tier.
     names = [hotel.name for hotel in selection.hotels]
-    assert "Within" in names
-    assert "Over" not in names
+    assert names[0] == "Within"
+    assert "Over" in names
+    assert selection.selected_hotel is within
 
 
 def test_fallback_uses_total_price_not_nightly_price() -> None:
@@ -541,6 +558,93 @@ def test_fallback_uses_total_price_not_nightly_price() -> None:
 
     # No hotel fits the remaining 50; the fallback is the cheapest by total
     # price (60), not the cheapest nightly rate (5).
-    assert selection.hotels == [total_cheap]
+    assert selection.hotels[0] is total_cheap
     assert selection.selected_hotel is total_cheap
     assert any("cheapest available hotel" in note for note in selection.notes)
+
+
+# --- Budget tiers -----------------------------------------------------------
+
+
+def test_group_hotels_by_budget_caps_each_tier() -> None:
+    hotels = (
+        [make_hotel(name=f"Within {index}", price_total="100") for index in range(4)]
+        + [make_hotel(name=f"Near {index}", price_total="120") for index in range(3)]
+        + [make_hotel(name=f"Over {index}", price_total="500") for index in range(3)]
+    )
+
+    groups = group_hotels_by_budget(hotels, Decimal("100"), "EUR")
+
+    assert [hotel.name for hotel in groups["within_budget"]] == [
+        "Within 0",
+        "Within 1",
+        "Within 2",
+    ]
+    assert [hotel.name for hotel in groups["near_budget"]] == ["Near 0", "Near 1"]
+    assert [hotel.name for hotel in groups["over_budget"]] == ["Over 0", "Over 1"]
+    assert sum(len(tier) for tier in groups.values()) == 7
+
+
+def test_group_hotels_by_budget_hides_empty_tiers() -> None:
+    groups = group_hotels_by_budget(
+        [make_hotel(name="Affordable", price_total="50")], Decimal("100"), "EUR"
+    )
+
+    assert set(groups) == {"within_budget"}
+
+
+def test_group_hotels_by_budget_ignores_other_currency_and_missing_price() -> None:
+    hotels = [
+        make_hotel(name="EUR", price_total="50"),
+        make_hotel(name="USD", price_total="50", currency="USD"),
+        make_hotel(name="NoPrice", price_total=None),
+    ]
+
+    groups = group_hotels_by_budget(hotels, Decimal("100"), "EUR")
+
+    assert [hotel.name for hotel in groups["within_budget"]] == ["EUR"]
+
+
+def test_group_hotels_by_budget_deduplicates_across_tiers() -> None:
+    hotel = make_hotel(name="Dup", price_total="100")
+
+    groups = group_hotels_by_budget([hotel, hotel], Decimal("100"), "EUR")
+
+    assert [item.name for item in groups["within_budget"]] == ["Dup"]
+
+
+def test_select_transport_options_returns_at_most_seven_hotels() -> None:
+    flight = round_trip("200")
+    hotels = [
+        make_hotel(
+            name=f"Hotel {index}",
+            price_total=str(50 + index * 20),
+            rating=float(index % 5),
+        )
+        for index in range(12)
+    ]
+
+    selection = select_transport_options(
+        [flight], hotels, make_request(total_budget=1000.0)
+    )
+
+    assert len(selection.hotels) <= 7
+    assert len({id(hotel) for hotel in selection.hotels}) == len(selection.hotels)
+    assert selection.selected_hotel in selection.hotels
+
+
+def test_duplicate_hotel_records_are_collapsed_without_a_false_note() -> None:
+    flight = round_trip("200")  # budget 500 -> remaining 300
+    # The same hotel returned twice at different totals; the affordable copy must
+    # win, be selected, and not be duplicated or reported as over budget.
+    over = make_hotel(name="Same Hotel", price_total="400", rating=5.0)
+    within = make_hotel(name="Same Hotel", price_total="250", rating=5.0)
+
+    selection = select_transport_options(
+        [flight], [over, within], make_request(total_budget=500.0)
+    )
+
+    assert [hotel.name for hotel in selection.hotels] == ["Same Hotel"]
+    assert selection.hotels == [within]
+    assert selection.selected_hotel is within
+    assert selection.notes == []

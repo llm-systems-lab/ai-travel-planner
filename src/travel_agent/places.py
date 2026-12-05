@@ -13,10 +13,31 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
+from travel_agent.integrations.geoapify import (
+    CULTURE_CATEGORY,
+    MUSEUM_CATEGORY,
+    SUPPORTED_CATEGORIES,
+)
 from travel_agent.schemas import Place
 
-PLACE_SEARCH_TOOLS = ("search_attractions", "search_restaurants", "search_places")
+PLACE_SEARCH_TOOLS = ("search_places",)
+
+# Number of places to aim for per trip day when sizing a destination search.
+PLACES_PER_DAY = 5
+MIN_PLACE_TARGET = 20
+MAX_PLACE_TARGET = 100
+
+
+def target_place_count(trip_days: int) -> int:
+    """Return the target number of places to research for a ``trip_days`` trip.
+
+    Aims for roughly 3-5 suitable places per day (see :data:`PLACES_PER_DAY`),
+    bounded so a very short trip still gathers a useful pool and a very long trip
+    does not request an unreasonable page. Raises nothing: non-positive day
+    counts are treated as a single day.
+    """
+    days = max(trip_days, 1)
+    return max(MIN_PLACE_TARGET, min(days * PLACES_PER_DAY, MAX_PLACE_TARGET))
 
 # Outcome of scanning the agent's tool messages for place-search results.
 STATUS_NOT_CALLED = "not_called"  # no place-search tool was invoked
@@ -25,12 +46,17 @@ STATUS_INVALID = "invalid"  # a payload was received but was unusable/unreadable
 STATUS_VALID = "valid"  # at least one place was extracted
 
 # Canonical category priority, most identity-defining first. ``entertainment.museum``
-# describes a discrete venue type we deliberately model; ``tourism.attraction`` is a
-# concrete visitor site; ``catering.restaurant`` is frequently an ancillary tag (for
-# example a museum cafe), so it is the weakest signal of a place's identity.
+# describes a discrete venue type we deliberately model; the ``tourism`` sight and
+# attraction parents and ``heritage`` are concrete visitor sites;
+# ``catering.restaurant`` is frequently an ancillary tag (for example a museum
+# cafe), so it is the weakest signal of a place's identity. Every category here is
+# a supported search root.
 _CATEGORY_PRIORITY = (
     MUSEUM_CATEGORY,
     "tourism.attraction",
+    "tourism.sights",
+    "heritage",
+    CULTURE_CATEGORY,
     "catering.restaurant",
 )
 
@@ -132,17 +158,24 @@ def _number(value: Any) -> float | None:
 def _canonical_category(categories: list[str]) -> str | None:
     """Pick a category deterministically from the categories actually present.
 
-    Categories are ordered by semantic specificity (see ``_CATEGORY_PRIORITY``),
-    then any other supported category, then the first category Geoapify
-    returned. A category is never returned unless it is present in the feature,
-    and the search that produced the feature never influences the choice.
+    Categories are ordered by semantic specificity (see ``_CATEGORY_PRIORITY``):
+    for each priority root the most specific matching category is chosen, then
+    any other supported category, then the first category Geoapify returned. A
+    category is never returned unless it is present in the feature, and the
+    search that produced the feature never influences the choice.
     """
     present = [category for category in categories if category]
     if not present:
         return None
-    for category in _CATEGORY_PRIORITY:
-        if category in present:
-            return category
+    for root in _CATEGORY_PRIORITY:
+        if root in present:
+            return root
+        leaf = next(
+            (category for category in present if category.startswith(root + ".")),
+            None,
+        )
+        if leaf is not None:
+            return leaf
     for category in present:
         if category in SUPPORTED_CATEGORIES:
             return category
@@ -209,13 +242,12 @@ def _tool_call_index(messages: list[Any]) -> dict[str, str]:
 def extract_places(messages: list[Any]) -> PlaceExtraction:
     """Extract Geoapify places and report how the place-search attempt went.
 
-    Only content returned by ``search_attractions``, ``search_restaurants`` and
-    ``search_places`` is read. Names, coordinates and categories come straight
-    from the Geoapify properties; duplicate places across searches are collapsed
-    on a stable identifier (falling back to normalized name plus coordinates);
-    malformed or incomplete features are skipped. The returned status lets the
-    caller distinguish "no search", "failed search", "no usable results" and
-    "valid results".
+    Only content returned by the ``search_places`` tool is read. Names,
+    coordinates and categories come straight from the Geoapify properties;
+    duplicate places across searches are collapsed on a stable identifier
+    (falling back to normalized name plus coordinates); malformed or incomplete
+    features are skipped. The returned status lets the caller distinguish "no
+    search", "failed search", "no usable results" and "valid results".
     """
     index = _tool_call_index(messages)
     outstanding_calls = {
