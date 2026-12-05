@@ -1,5 +1,5 @@
 import { ImageOff, Images } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import {
   Dialog,
@@ -30,6 +30,7 @@ export default function HotelImages({
   )
   const [broken, setBroken] = useState<string[]>([])
   const [galleryOpen, setGalleryOpen] = useState(false)
+  const [active, setActive] = useState<string | null>(null)
 
   const markBroken = (url: string) =>
     setBroken((current) =>
@@ -38,6 +39,11 @@ export default function HotelImages({
 
   const usable = candidates.filter((url) => !broken.includes(url))
   const cover = usable[0] ?? null
+
+  // Start the gallery on the first photo each time it is opened.
+  useEffect(() => {
+    if (galleryOpen) setActive(usable[0] ?? null)
+  }, [galleryOpen])
 
   if (!cover) {
     return (
@@ -53,7 +59,7 @@ export default function HotelImages({
       <button
         type="button"
         onClick={() => setGalleryOpen(true)}
-        aria-label={`View photos of ${name}`}
+        aria-label={`View ${usable.length} photo${usable.length === 1 ? '' : 's'} of ${name}`}
         className="group relative block aspect-[16/9] w-full overflow-hidden rounded-xl ring-1 ring-slate-200/70"
       >
         <img
@@ -77,24 +83,44 @@ export default function HotelImages({
           <DialogDescription className="sr-only">
             Photos of {name}
           </DialogDescription>
-          {usable.length > 0 ? (
-            <div className="grid max-h-[60vh] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-              {usable.map((url) => (
-                <img
-                  key={url}
-                  src={url}
-                  alt={name}
-                  loading="lazy"
-                  onError={() => markBroken(url)}
-                  className="aspect-[4/3] w-full rounded-lg object-cover ring-1 ring-slate-200/70"
-                />
-              ))}
-            </div>
+
+          {active ? (
+            <img
+              src={active}
+              alt={name}
+              onError={() => markBroken(active)}
+              className="max-h-[55vh] w-full rounded-lg bg-slate-100 object-contain ring-1 ring-slate-200/70"
+            />
           ) : (
             <p className="text-sm text-muted-foreground">
               No photos available.
             </p>
           )}
+
+          {usable.length > 1 ? (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {usable.map((url) => (
+                <button
+                  key={url}
+                  type="button"
+                  onClick={() => setActive(url)}
+                  aria-label="Show photo"
+                  aria-current={url === active}
+                  className={`h-16 w-24 shrink-0 overflow-hidden rounded-md ring-2 transition ${
+                    url === active ? 'ring-blue-600' : 'ring-transparent'
+                  }`}
+                >
+                  <img
+                    src={url}
+                    alt=""
+                    loading="lazy"
+                    onError={() => markBroken(url)}
+                    className="h-full w-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          ) : null}
         </DialogContent>
       </Dialog>
     </>

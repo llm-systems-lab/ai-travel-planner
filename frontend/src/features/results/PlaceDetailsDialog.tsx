@@ -91,7 +91,10 @@ function PlaceDetailsContent({ place }: { place: Place }) {
           }
         />
         {categories.length > 0 ? (
-          <DetailRow label="Categories" value={categories.join(', ')} />
+          <DetailRow
+            label="Categories"
+            value={categories.map(humanizeCategory).join(', ')}
+          />
         ) : null}
       </dl>
 
@@ -120,6 +123,12 @@ export default function PlaceDetailsDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const [state, setState] = useState<DetailsState>({ status: 'loading' })
+
+  // Drop the previous place's content as soon as the dialog closes so reopening
+  // never flashes stale details.
+  useEffect(() => {
+    if (!open) setState({ status: 'loading' })
+  }, [open])
 
   useEffect(() => {
     if (!open || !place) return
