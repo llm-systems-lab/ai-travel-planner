@@ -70,6 +70,8 @@ export interface HotelOption {
   /** ISO date. */
   check_out_date: string
   amenities: string[]
+  /** Verified absolute photo URLs; empty when the provider returned none. */
+  images: string[]
   website_url: string | null
   booking_url: string | null
   latitude: number | null

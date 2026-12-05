@@ -1,7 +1,7 @@
 import type { FlightOption, HotelOption, TravelPlan } from '../../types/api'
 import { useTrip } from '../../state/tripStore'
 
-import CostSummary from './CostSummary'
+import BudgetSummary from './BudgetSummary'
 import DailyItinerary from './DailyItinerary'
 import EmptySearchNotice from './EmptySearchNotice'
 import FlightsSection from './FlightsSection'
@@ -10,6 +10,7 @@ import PlacesGrid from './PlacesGrid'
 import TripNotes from './TripNotes'
 import TripOverview from './TripOverview'
 import WeatherSummary from './WeatherSummary'
+import { remainingHotelBudget } from './budget'
 import { indexOfByKey } from './format'
 
 const flightKey = (flight: FlightOption) =>
@@ -46,6 +47,13 @@ export default function TripResults({
   const selectedFlight = plan.flight_options[selectedFlightIndex] ?? null
   const selectedHotel = plan.hotel_options[selectedHotelIndex] ?? null
 
+  // Budget available for accommodation once the selected flight is paid for.
+  const remainingBudget = remainingHotelBudget(
+    selectedFlight,
+    plan.request.total_budget,
+    plan.currency,
+  )
+
   // Show weather only for dates inside the requested trip period.
   const tripWeatherDays = plan.weather
     ? plan.weather.days.filter(
@@ -65,26 +73,16 @@ export default function TripResults({
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto overscroll-contain bg-[#f1f6fd] text-foreground">
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6">
+        <BudgetSummary
+          flight={selectedFlight}
+          hotel={selectedHotel}
+          budgetInput={plan.request.total_budget}
+          currency={plan.currency}
+        />
+
         <TripOverview plan={plan} onPlanAnother={onPlanAnother} />
 
-        {hasWeather ? (
-          <div className="grid gap-6 lg:grid-cols-2">
-            <CostSummary
-              currency={plan.currency}
-              flight={selectedFlight}
-              hotel={selectedHotel}
-              request={plan.request}
-            />
-            <WeatherSummary weather={weather} />
-          </div>
-        ) : (
-          <CostSummary
-            currency={plan.currency}
-            flight={selectedFlight}
-            hotel={selectedHotel}
-            request={plan.request}
-          />
-        )}
+        {hasWeather ? <WeatherSummary weather={weather} /> : null}
 
         {noFlights && noHotels ? (
           <EmptySearchNotice kind="both" notes={plan.notes} />
@@ -108,6 +106,8 @@ export default function TripResults({
                 options={plan.hotel_options}
                 selectedIndex={selectedHotelIndex}
                 recommendedIndex={recommendedHotelIndex}
+                remainingBudget={remainingBudget}
+                currency={plan.currency}
                 onSelect={setHotelIndex}
               />
             )}
