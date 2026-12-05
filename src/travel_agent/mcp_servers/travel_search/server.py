@@ -53,15 +53,16 @@ def _first_departure_token(response: dict[str, Any]) -> str | None:
     return None
 
 
-def _first_flight_option(response: Any) -> dict[str, Any] | None:
-    """Return the first flight option from a SerpApi response, if any."""
+def _flight_options(response: Any) -> list[dict[str, Any]]:
+    """Return every flight option from a SerpApi response (best then other)."""
     if not isinstance(response, dict):
-        return None
+        return []
+    options: list[dict[str, Any]] = []
     for key in ("best_flights", "other_flights"):
-        options = response.get(key)
-        if isinstance(options, list) and options and isinstance(options[0], dict):
-            return options[0]
-    return None
+        value = response.get(key)
+        if isinstance(value, list):
+            options.extend(option for option in value if isinstance(option, dict))
+    return options
 
 
 def _no_results() -> dict[str, Any]:
@@ -144,11 +145,11 @@ async def search_flights(
     and dates use ``YYYY-MM-DD``. For a round trip this performs the required
     second SerpApi request with the outbound option's ``departure_token`` so the
     caller receives both directions in one result: the raw outbound response is
-    returned with an added ``return_option`` (the first return option, when
-    available), ``return_status`` and ``requested_currency``. One-way searches
-    return the raw response with ``return_status="one_way"``. An explicit
-    ``departure_token`` argument performs only that continuation request and
-    returns its raw response.
+    returned with an added ``return_options`` (every return option fetched for
+    that outbound, when available; the first is also ``return_option``),
+    ``return_status`` and ``requested_currency``. One-way searches return the raw
+    response with ``return_status="one_way"``. An explicit ``departure_token``
+    argument performs only that continuation request and returns its raw response.
     """
     client = _client(ctx)
     params: dict[str, Any] = {
@@ -205,11 +206,17 @@ async def search_flights(
             pruned["return_status"] = "failed"
         return pruned
 
-    return_option = _first_flight_option(continuation)
-    if return_option is None:
+    return_options = [
+        _prune_flight_option(option) for option in _flight_options(continuation)
+    ]
+    if not return_options:
         pruned["return_status"] = "empty"
     else:
-        pruned["return_option"] = _prune_flight_option(return_option)
+        # Every return option fetched for this outbound is returned so the parser
+        # can offer multiple complete round trips at no extra provider cost. The
+        # first is also exposed as ``return_option`` for backward compatibility.
+        pruned["return_options"] = return_options
+        pruned["return_option"] = return_options[0]
         pruned["return_status"] = "available"
     return pruned
 

@@ -286,8 +286,10 @@ def test_round_trip_keeps_only_the_option_that_has_the_return() -> None:
     assert flights[0].has_return is True
 
 
-def _return_from(number: str, dep_time: str = "2026-12-17 17:00") -> dict[str, Any]:
-    return {
+def _return_from(
+    number: str, dep_time: str = "2026-12-17 17:00", price: Any = None
+) -> dict[str, Any]:
+    option: dict[str, Any] = {
         "flights": [
             _leg(
                 flight_number=number,
@@ -298,6 +300,9 @@ def _return_from(number: str, dep_time: str = "2026-12-17 17:00") -> dict[str, A
             )
         ]
     }
+    if price is not None:
+        option["price"] = price
+    return option
 
 
 def test_round_trip_with_multiple_return_pairs_is_kept() -> None:
@@ -322,6 +327,49 @@ def test_round_trip_with_multiple_return_pairs_is_kept() -> None:
     assert [flight.flight_number for flight in flights] == ["LO 1", "LO 2"]
     assert all(flight.has_return for flight in flights)
     assert [flight.return_flight_number for flight in flights] == ["LO 11", "LO 22"]
+
+
+def test_multiple_top_level_return_options_become_multiple_round_trips() -> None:
+    payload = _payload([_option(departure_token="token-1")], return_status="available")
+    payload["return_options"] = [
+        _return_from("LO 11", price=520),
+        _return_from("LO 22", dep_time="2026-12-17 19:00", price=610),
+    ]
+
+    flights = extract_flights(_messages(payload), "PLN").flights
+
+    assert len(flights) == 2
+    # Every option keeps the same (only) outbound but its own return leg.
+    assert {flight.flight_number for flight in flights} == {"LO 123"}
+    assert {flight.return_flight_number for flight in flights} == {"LO 11", "LO 22"}
+    assert all(flight.has_return for flight in flights)
+    # The full round-trip price comes from each return option.
+    assert sorted(str(flight.price) for flight in flights) == ["520", "610"]
+
+
+def test_duplicate_top_level_return_options_are_deduplicated() -> None:
+    payload = _payload([_option(departure_token="token-1")], return_status="available")
+    payload["return_options"] = [
+        _return_from("LO 11", price=520),
+        _return_from("LO 11", price=520),
+    ]
+
+    flights = extract_flights(_messages(payload), "PLN").flights
+
+    assert len(flights) == 1
+    assert flights[0].return_flight_number == "LO 11"
+
+
+def test_return_option_without_price_falls_back_to_outbound_price() -> None:
+    payload = _payload(
+        [_option(price=700, departure_token="token-1")], return_status="available"
+    )
+    payload["return_options"] = [_return_from("LO 11")]
+
+    flights = extract_flights(_messages(payload), "PLN").flights
+
+    assert len(flights) == 1
+    assert str(flights[0].price) == "700"
 
 
 def test_round_trip_drops_options_without_a_return() -> None:
