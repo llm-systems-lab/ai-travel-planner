@@ -16,6 +16,7 @@ from travel_agent.integrations.geoapify.categories import SUPPORTED_CATEGORIES
 
 GEOAPIFY_BASE_URL = "https://api.geoapify.com"
 GEOCODE_PATH = "/v1/geocode/search"
+AUTOCOMPLETE_PATH = "/v1/geocode/autocomplete"
 PLACES_PATH = "/v2/places"
 PLACE_DETAILS_PATH = "/v2/place-details"
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -23,6 +24,12 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 # Geoapify returns up to 20 places by default; the API accepts 1 through 500.
 MIN_PLACES_LIMIT = 1
 MAX_PLACES_LIMIT = 500
+
+# Geoapify autocomplete accepts up to 100 results; the app caps city
+# suggestions so the frontend dropdown stays small.
+MIN_AUTOCOMPLETE_LIMIT = 1
+MAX_AUTOCOMPLETE_LIMIT = 5
+AUTOCOMPLETE_TYPE = "city"
 
 
 class GeoapifyError(RuntimeError):
@@ -148,6 +155,30 @@ class GeoapifyClient:
         Uses the Geoapify Geocoding API ``/v1/geocode/search`` endpoint.
         """
         return await self._get(GEOCODE_PATH, {"text": address})
+
+    async def autocomplete_cities(
+        self, text: str, limit: int = MAX_AUTOCOMPLETE_LIMIT
+    ) -> dict[str, Any]:
+        """Autocomplete city and town names using Geoapify's Autocomplete API.
+
+        Uses ``/v1/geocode/autocomplete`` with ``type=city`` so the provider
+        returns cities and towns rather than street addresses or individual
+        points of interest. An empty query is rejected before any request is
+        made, and ``limit`` is clamped to the supported range so an out-of-range
+        value is never sent.
+        """
+        resolved = text.strip()
+        if not resolved:
+            raise GeoapifyError("Geoapify autocomplete text is required.")
+        resolved_limit = max(
+            MIN_AUTOCOMPLETE_LIMIT, min(int(limit), MAX_AUTOCOMPLETE_LIMIT)
+        )
+        params: dict[str, Any] = {
+            "text": resolved,
+            "type": AUTOCOMPLETE_TYPE,
+            "limit": resolved_limit,
+        }
+        return await self._get(AUTOCOMPLETE_PATH, params)
 
     async def search_places(
         self,

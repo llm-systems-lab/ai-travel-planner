@@ -9,12 +9,19 @@ from travel_agent.integrations.geoapify.categories import (
     SIGHTSEEING_CATEGORIES,
     SUPPORTED_CATEGORIES,
 )
-from travel_agent.integrations.geoapify.client import GeoapifyClient, GeoapifyError
+from travel_agent.integrations.geoapify.client import (
+    MAX_AUTOCOMPLETE_LIMIT,
+    MIN_AUTOCOMPLETE_LIMIT,
+    GeoapifyClient,
+    GeoapifyError,
+)
 
 __all__ = [
     "AIRPORT_CATEGORY",
     "ATTRACTION_CATEGORIES",
     "CULTURE_CATEGORY",
+    "MAX_AUTOCOMPLETE_LIMIT",
+    "MIN_AUTOCOMPLETE_LIMIT",
     "MUSEUM_CATEGORY",
     "RESTAURANT_CATEGORIES",
     "SIGHTSEEING_CATEGORIES",

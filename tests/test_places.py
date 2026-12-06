@@ -14,6 +14,7 @@ from travel_agent.places import (
     STATUS_NOT_CALLED,
     STATUS_VALID,
     allows_llm_fallback,
+    city_suggestions_from_response,
     extract_places,
     merge_places,
     normalize_name,
@@ -392,9 +393,7 @@ def test_extract_places_status_invalid() -> None:
 
     unusable = [
         _ai_call("search_places", {}, "c1"),
-        _tool(
-            "search_places", _collection(_feature("No Cat", categories=[])), "c1"
-        ),
+        _tool("search_places", _collection(_feature("No Cat", categories=[])), "c1"),
     ]
     extraction = extract_places(unusable)
 
@@ -735,3 +734,94 @@ def test_place_details_returns_none_without_features() -> None:
     assert place_details_from_response({}, "id") is None
     assert place_details_from_response("nonsense", "id") is None
     assert place_details_from_response({"features": ["x"]}, "id") is None
+
+
+def _city_feature(properties: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "Feature", "properties": properties}
+
+
+def test_city_suggestions_returns_needed_fields_only() -> None:
+    data = _collection(
+        _city_feature(
+            {
+                "city": "Paris",
+                "country": "France",
+                "country_code": "fr",
+                "lat": 48.8566,
+                "lon": 2.3522,
+                "formatted": "Paris, France",
+                "state": "Île-de-France",
+                "postcode": "75001",
+            }
+        )
+    )
+
+    suggestions = city_suggestions_from_response(data)
+
+    assert len(suggestions) == 1
+    assert suggestions[0].model_dump() == {
+        "name": "Paris",
+        "country": "France",
+        "country_code": "fr",
+        "latitude": 48.8566,
+        "longitude": 2.3522,
+    }
+
+
+def test_city_suggestions_fall_back_to_name_fields() -> None:
+    data = _collection(
+        _city_feature(
+            {
+                "name": "Kraków",
+                "country": "Poland",
+                "country_code": "pl",
+                "lat": 50.06,
+                "lon": 19.94,
+            }
+        ),
+        _city_feature(
+            {
+                "address_line1": "Lyon",
+                "country": "France",
+                "country_code": "fr",
+                "lat": 45.76,
+                "lon": 4.83,
+            }
+        ),
+    )
+
+    names = [suggestion.name for suggestion in city_suggestions_from_response(data)]
+
+    assert names == ["Kraków", "Lyon"]
+
+
+def test_city_suggestions_skips_unusable_features() -> None:
+    data = _collection(
+        _city_feature({"country": "France", "country_code": "fr", "lat": 1, "lon": 1}),
+        _city_feature({"city": "Nowhere", "country": "France", "country_code": "fr"}),
+        _city_feature(
+            {"city": "OOB", "country": "France", "country_code": "fr", "lat": 999}
+        ),
+        _city_feature({"city": "NoCountry", "lat": 1, "lon": 1}),
+    )
+
+    assert city_suggestions_from_response(data) == []
+
+
+def test_city_suggestions_collapse_duplicates() -> None:
+    properties = {
+        "city": "Paris",
+        "country": "France",
+        "country_code": "fr",
+        "lat": 48.8566,
+        "lon": 2.3522,
+    }
+    data = _collection(_city_feature(properties), _city_feature(dict(properties)))
+
+    assert len(city_suggestions_from_response(data)) == 1
+
+
+def test_city_suggestions_returns_empty_list_when_unreadable() -> None:
+    assert city_suggestions_from_response({}) == []
+    assert city_suggestions_from_response("nonsense") == []
+    assert city_suggestions_from_response({"features": "nope"}) == []
