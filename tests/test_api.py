@@ -393,9 +393,13 @@ def test_search_cities_limit_out_of_range_is_rejected(
 
 
 def test_search_cities_missing_text_is_rejected(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
     response = client.get("/api/v1/places/cities")
 
     assert response.status_code == 422
+    assert fake.autocomplete_calls == []
 
 
 def test_search_cities_over_long_text_is_rejected(client: TestClient) -> None:
