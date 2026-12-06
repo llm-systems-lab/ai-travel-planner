@@ -61,7 +61,10 @@ function loadSession(): TripSession {
       plan: parsed.plan ?? null,
       flightIndex: parsed.flightIndex ?? null,
       hotelIndex: parsed.hotelIndex ?? null,
-      formValues: parsed.formValues ?? EMPTY_TRIP_FORM,
+      // The form is intentionally not restored on a full reload: a fresh visit
+      // starts with an empty form. In-app navigation still repopulates it from
+      // the in-memory session.
+      formValues: EMPTY_TRIP_FORM,
     }
   } catch {
     return EMPTY_SESSION
@@ -70,9 +73,11 @@ function loadSession(): TripSession {
 
 /**
  * Holds the generated plan, the flight/hotel selections and the last submitted
- * form values so the form and results routes can share them. State is mirrored
- * to sessionStorage so a refresh on either route keeps the current trip; no
- * backend or permanent storage is involved.
+ * form values so the form and results routes can share them. The plan and
+ * selections are mirrored to sessionStorage so a refresh on the results route
+ * keeps the current trip; the form values are intentionally not persisted, so a
+ * full reload starts with an empty form. No backend or permanent storage is
+ * involved.
  */
 export function TripProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<TripSession>(loadSession)
@@ -81,7 +86,17 @@ export function TripProvider({ children }: { children: ReactNode }) {
     const store = storage()
     if (!store) return
     try {
-      store.setItem(SESSION_KEY, JSON.stringify(session))
+      // Only the plan and selections are persisted. The form values stay in
+      // memory (so in-app navigation repopulates the form) but are not restored
+      // after a full reload, which starts with an empty form.
+      store.setItem(
+        SESSION_KEY,
+        JSON.stringify({
+          plan: session.plan,
+          flightIndex: session.flightIndex,
+          hotelIndex: session.hotelIndex,
+        }),
+      )
     } catch {
       // Ignore quota/availability errors; state is still kept in memory.
     }

@@ -26,7 +26,7 @@ export default function PreferencesSection() {
             control={control}
             name="travel_pace"
             render={({ field }) => (
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 {TRAVEL_PACE_OPTIONS.map(({ value, label, icon: Icon }) => {
                   const selected = field.value === value
                   return (
@@ -36,7 +36,7 @@ export default function PreferencesSection() {
                       variant={selected ? 'default' : 'outline'}
                       aria-pressed={selected}
                       onClick={() => field.onChange(value)}
-                      className="h-11 min-w-0 flex-1 px-2"
+                      className="h-11 min-w-0 px-2 sm:flex-1"
                     >
                       <Icon className="size-4 shrink-0" />
                       <span className="truncate">{label}</span>

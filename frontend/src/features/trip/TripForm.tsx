@@ -15,6 +15,7 @@ import TripError from '../results/TripError'
 
 import AdditionalNotesSection from './components/AdditionalNotesSection'
 import FormFooter from './components/FormFooter'
+import NotificationsSection from './components/NotificationsSection'
 import PreferencesSection from './components/PreferencesSection'
 import TravelersBudgetSection from './components/TravelersBudgetSection'
 import TripDetailsSection from './components/TripDetailsSection'
@@ -89,6 +90,7 @@ function TripForm() {
           <TravelersBudgetSection />
           <PreferencesSection />
           <AdditionalNotesSection />
+          <NotificationsSection />
           <FormFooter isSubmitting={isSubmitting} submitError={submitError} />
         </Card>
         {isSubmitting ? (

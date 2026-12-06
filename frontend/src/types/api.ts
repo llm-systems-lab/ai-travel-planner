@@ -8,8 +8,8 @@ export type MealPeriod = 'breakfast' | 'lunch' | 'dinner'
 /**
  * Request body for `POST /api/v1/trips`.
  *
- * `telegram_chat_id` exists on the backend schema but is intentionally NOT
- * exposed or sent by the frontend (notifications are server-side only).
+ * `telegram_chat_id` is optional; when set, the backend also delivers the
+ * finished plan to that Telegram chat (in addition to returning it here).
  */
 export interface TravelRequest {
   origin: string
@@ -27,6 +27,8 @@ export interface TravelRequest {
   hotel_preferences?: string[]
   transport_preferences?: string[]
   additional_notes?: string | null
+  /** Telegram chat id to also receive the plan; null/omitted to skip. */
+  telegram_chat_id?: string | null
 }
 
 export interface FlightOption {

@@ -51,6 +51,7 @@ export const tripFormSchema = z
     hotel_preferences: z.string(),
     transport_preferences: z.string(),
     additional_notes: z.string(),
+    telegram_chat_id: z.string().trim(),
   })
   .superRefine((values, ctx) => {
     const origin = values.origin.trim().toLowerCase()
@@ -99,6 +100,7 @@ export const EMPTY_TRIP_FORM: TripFormValues = {
   hotel_preferences: 'none',
   transport_preferences: 'none',
   additional_notes: '',
+  telegram_chat_id: '',
 }
 
 function preferenceList(value: string): string[] {
@@ -110,10 +112,11 @@ function preferenceList(value: string): string[] {
     .filter((item) => item.length > 0)
 }
 
-/** Build the API payload from validated form values (never includes telegram_chat_id). */
+/** Build the API payload from validated form values. */
 export function toTravelRequest(values: TripFormValues): TravelRequest {
   const budget = values.total_budget.trim()
   const notes = values.additional_notes.trim()
+  const telegramChatId = values.telegram_chat_id.trim()
   return {
     origin: values.origin.trim(),
     destination: values.destination.trim(),
@@ -127,5 +130,6 @@ export function toTravelRequest(values: TripFormValues): TravelRequest {
     hotel_preferences: preferenceList(values.hotel_preferences),
     transport_preferences: preferenceList(values.transport_preferences),
     additional_notes: notes === '' ? null : notes,
+    telegram_chat_id: telegramChatId === '' ? null : telegramChatId,
   }
 }
