@@ -825,3 +825,51 @@ def test_city_suggestions_returns_empty_list_when_unreadable() -> None:
     assert city_suggestions_from_response({}) == []
     assert city_suggestions_from_response("nonsense") == []
     assert city_suggestions_from_response({"features": "nope"}) == []
+
+
+def _city_suggestion_properties(name: str, **overrides: Any) -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "city": name,
+        "country": "Poland",
+        "country_code": "pl",
+        "lat": 52.0,
+        "lon": 21.0,
+    }
+    properties.update(overrides)
+    return properties
+
+
+def test_city_suggestions_drop_unrelated_fuzzy_matches() -> None:
+    # Geoapify's fuzzy autocomplete pads "war" with unrelated places; only the
+    # name-relevant match should survive.
+    data = _collection(
+        _city_feature(_city_suggestion_properties("Warsaw")),
+        _city_feature(_city_suggestion_properties("Karlovy Vary")),
+        _city_feature(_city_suggestion_properties("Varanasi")),
+    )
+
+    suggestions = city_suggestions_from_response(data, "war")
+
+    assert [suggestion.name for suggestion in suggestions] == ["Warsaw"]
+
+
+def test_city_suggestions_keep_word_prefix_matches() -> None:
+    data = _collection(
+        _city_feature(_city_suggestion_properties("Warka")),
+        _city_feature(_city_suggestion_properties("Lidzbark Warmiński")),
+    )
+
+    suggestions = city_suggestions_from_response(data, "war")
+
+    assert [suggestion.name for suggestion in suggestions] == [
+        "Warka",
+        "Lidzbark Warmiński",
+    ]
+
+
+def test_city_suggestions_match_ignores_case_and_diacritics() -> None:
+    data = _collection(_city_feature(_city_suggestion_properties("São Paulo")))
+
+    suggestions = city_suggestions_from_response(data, "SAO")
+
+    assert [suggestion.name for suggestion in suggestions] == ["São Paulo"]

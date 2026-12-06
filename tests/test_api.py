@@ -422,3 +422,43 @@ def test_search_cities_provider_error_is_generic(client: TestClient) -> None:
     assert response.json()["detail"] == CITY_SUGGESTIONS_FAILED_DETAIL
     assert "secret" not in response.text
     assert "boom" not in response.text
+
+
+def test_search_cities_drops_unrelated_provider_matches(
+    client: TestClient,
+) -> None:
+    fake = FakeGeoapifyClient(
+        data={
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "place_id": "city-warsaw",
+                        "city": "Warsaw",
+                        "country": "Poland",
+                        "country_code": "pl",
+                        "lat": 52.23,
+                        "lon": 21.01,
+                    },
+                },
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "place_id": "city-varanasi",
+                        "city": "Varanasi",
+                        "country": "India",
+                        "country_code": "in",
+                        "lat": 25.32,
+                        "lon": 82.97,
+                    },
+                },
+            ],
+        }
+    )
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "war"})
+
+    assert response.status_code == 200
+    assert [city["name"] for city in response.json()] == ["Warsaw"]

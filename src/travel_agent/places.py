@@ -10,6 +10,7 @@ consistently across search tools. No API or LLM calls are made.
 """
 
 import json
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -353,14 +354,44 @@ def _city_name(properties: dict[str, Any]) -> str | None:
     return None
 
 
-def city_suggestions_from_response(data: Any) -> list[CitySuggestion]:
+def _fold(value: str) -> str:
+    """Lowercase and strip diacritics so matching is accent-insensitive."""
+    decomposed = unicodedata.normalize("NFKD", value)
+    without_marks = "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    )
+    return " ".join(without_marks.split()).lower()
+
+
+def _matches_city_query(name: str, query: str) -> bool:
+    """Return True when a suggested city name plausibly matches the typed query.
+
+    Geoapify Autocomplete is typo/fuzzy tolerant and fills the requested
+    ``limit`` with loosely related places (e.g. "war" also yields "Karlovy Vary"
+    and "Varanasi"). Keep only suggestions whose normalized name starts with the
+    query or contains a word that starts with it, so unrelated results are
+    dropped deterministically instead of being shown to the user.
+    """
+    normalized_query = _fold(query)
+    if not normalized_query:
+        return True
+    normalized_name = _fold(name)
+    if normalized_name.startswith(normalized_query):
+        return True
+    return any(word.startswith(normalized_query) for word in normalized_name.split())
+
+
+def city_suggestions_from_response(
+    data: Any, query: str | None = None
+) -> list[CitySuggestion]:
     """Parse a Geoapify Autocomplete response into city suggestions.
 
     Only the fields the frontend needs are returned; every other provider field
     is discarded. Features without a usable name, coordinates, country or
     country code are skipped, and duplicates are collapsed on a stable key so the
-    provider repeating a result never yields duplicate suggestions. An
-    unreadable response yields an empty list.
+    provider repeating a result never yields duplicate suggestions. When
+    ``query`` is provided, fuzzy/irrelevant provider matches that do not match
+    the typed text are dropped. An unreadable response yields an empty list.
     """
     features = data.get("features") if isinstance(data, dict) else None
     if not isinstance(features, list):
@@ -375,6 +406,8 @@ def city_suggestions_from_response(data: Any) -> list[CitySuggestion]:
 
         name = _city_name(properties)
         if not name:
+            continue
+        if query is not None and not _matches_city_query(name, query):
             continue
 
         latitude = _bounded_number(properties.get("lat"), -90, 90)

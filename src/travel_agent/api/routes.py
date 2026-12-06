@@ -166,7 +166,7 @@ async def search_cities(
             detail=CITY_SUGGESTIONS_FAILED_DETAIL,
         ) from None
 
-    return city_suggestions_from_response(data)
+    return city_suggestions_from_response(data, query)
 
 
 @router.get(
