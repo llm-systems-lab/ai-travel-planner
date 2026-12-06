@@ -4,7 +4,7 @@ import { CITY_SUGGESTION_LIMIT, fetchCitySuggestions } from '../../api/places'
 import type { CitySuggestion } from '../../types/api'
 
 /** Queries shorter than this are never sent to the backend. */
-export const MIN_CITY_QUERY_LENGTH = 2
+export const MIN_CITY_QUERY_LENGTH = 3
 
 /** Debounce window between the last keystroke and the request. */
 export const CITY_SEARCH_DEBOUNCE_MS = 350
