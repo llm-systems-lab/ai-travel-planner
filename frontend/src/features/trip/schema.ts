@@ -15,6 +15,27 @@ const childAgeSchema = z.object({
     .refine((value) => Number(value) <= 17, 'Age must be between 0 and 17.'),
 })
 
+/**
+ * A city chosen from the autocomplete suggestions. The backend `TravelRequest`
+ * only accepts `origin`/`destination` strings, so these structured values are
+ * kept in the form (name/country/coordinates) and mapped to the request
+ * contract on submit.
+ */
+const selectedCitySchema = z.object({
+  name: z.string(),
+  country: z.string(),
+  country_code: z.string(),
+  latitude: z.number(),
+  longitude: z.number(),
+})
+
+export type SelectedCity = z.infer<typeof selectedCitySchema>
+
+/** Label shown for a selected city and sent as the backend origin/destination. */
+export function cityLabel(city: Pick<SelectedCity, 'name' | 'country'>): string {
+  return city.country ? `${city.name}, ${city.country}` : city.name
+}
+
 function requiredDate(label: string) {
   return z
     .string()
@@ -31,6 +52,8 @@ export const tripFormSchema = z
   .object({
     origin: z.string().trim().min(1, 'Origin is required.'),
     destination: z.string().trim().min(1, 'Destination is required.'),
+    origin_city: selectedCitySchema.nullable(),
+    destination_city: selectedCitySchema.nullable(),
     departure_date: requiredDate('Departure date'),
     return_date: requiredDate('Return date'),
     adults: z.number().int().min(1, 'At least one adult is required.'),
@@ -64,6 +87,24 @@ export const tripFormSchema = z
       })
     }
 
+    // Origin/destination must be a city chosen from the suggestions, not free
+    // text. The empty-text case is already reported by the field's required
+    // rule, so only add the selection error once some text is present.
+    if (values.origin.trim() && !values.origin_city) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['origin'],
+        message: 'Select a city from the suggestions.',
+      })
+    }
+    if (values.destination.trim() && !values.destination_city) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['destination'],
+        message: 'Select a city from the suggestions.',
+      })
+    }
+
     const departure = Date.parse(values.departure_date)
     const arrival = Date.parse(values.return_date)
     if (Number.isNaN(departure) || Number.isNaN(arrival)) return
@@ -90,6 +131,8 @@ export type TripFormValues = z.infer<typeof tripFormSchema>
 export const EMPTY_TRIP_FORM: TripFormValues = {
   origin: '',
   destination: '',
+  origin_city: null,
+  destination_city: null,
   departure_date: '',
   return_date: '',
   adults: 1,

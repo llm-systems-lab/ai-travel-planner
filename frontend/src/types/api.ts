@@ -118,6 +118,20 @@ export interface PlaceDetails {
   wikipedia?: string | null
 }
 
+/**
+ * A city/town autocomplete suggestion from `GET /api/v1/places/cities`.
+ *
+ * The backend returns only these fields (Geoapify's raw payload is never
+ * exposed); `country_code` is the provider's ISO code (lowercase).
+ */
+export interface CitySuggestion {
+  name: string
+  country: string
+  country_code: string
+  latitude: number
+  longitude: number
+}
+
 export interface DailyWeather {
   /** ISO date. */
   date: string

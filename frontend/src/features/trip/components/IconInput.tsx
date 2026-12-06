@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 
 import { Input } from '@/components/ui/input'
 import { useFormField } from '@/components/ui/form'
@@ -7,10 +7,11 @@ import { useFormField } from '@/components/ui/form'
 /** Text input with a leading icon and a focus ring that reacts to validation. */
 export default function IconInput({
   icon: Icon,
+  trailing,
   className,
   ref,
   ...props
-}: ComponentProps<typeof Input> & { icon: LucideIcon }) {
+}: ComponentProps<typeof Input> & { icon: LucideIcon; trailing?: ReactNode }) {
   const { error } = useFormField()
   return (
     <div
@@ -26,6 +27,7 @@ export default function IconInput({
         className={`h-auto w-full border-0 bg-transparent px-0 py-0 text-sm shadow-none focus-visible:border-0 focus-visible:ring-0 aria-invalid:ring-0 ${className ?? ''}`}
         {...props}
       />
+      {trailing}
     </div>
   )
 }
