@@ -206,6 +206,20 @@ class PlaceDetails(BaseModel):
     wikipedia: str | None = None
 
 
+class CitySuggestion(BaseModel):
+    """A single city autocomplete suggestion.
+
+    Only the fields the frontend needs are exposed; Geoapify's raw payload is
+    never passed through, and features missing any of these fields are dropped.
+    """
+
+    name: str
+    country: str
+    country_code: str
+    latitude: Latitude
+    longitude: Longitude
+
+
 class DailyWeather(BaseModel):
     """A single day of forecast weather."""
 

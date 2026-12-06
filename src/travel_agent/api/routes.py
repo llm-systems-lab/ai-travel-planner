@@ -4,14 +4,22 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.responses import StreamingResponse
 
 from travel_agent.api.streaming import stream_progress
 from travel_agent.graph import graph as compiled_graph
-from travel_agent.integrations.geoapify import GeoapifyClient, GeoapifyError
-from travel_agent.places import place_details_from_response
-from travel_agent.schemas import PlaceDetails, TravelPlan, TravelRequest
+from travel_agent.integrations.geoapify import (
+    MAX_AUTOCOMPLETE_LIMIT,
+    MIN_AUTOCOMPLETE_LIMIT,
+    GeoapifyClient,
+    GeoapifyError,
+)
+from travel_agent.places import (
+    city_suggestions_from_response,
+    place_details_from_response,
+)
+from travel_agent.schemas import CitySuggestion, PlaceDetails, TravelPlan, TravelRequest
 from travel_agent.state import create_initial_state
 from travel_agent.tracing import run_config
 
@@ -22,6 +30,12 @@ router = APIRouter(prefix="/api/v1", tags=["trips"])
 PLANNING_FAILED_DETAIL = "Travel planning failed. Please try again later."
 PLACE_DETAILS_FAILED_DETAIL = "Place details are unavailable. Please try again later."
 PLACE_ID_MAX_LENGTH = 256
+
+CITY_SUGGESTIONS_FAILED_DETAIL = (
+    "City suggestions are unavailable. Please try again later."
+)
+CITY_QUERY_MIN_LENGTH = 2
+CITY_QUERY_MAX_LENGTH = 256
 
 
 def get_graph() -> Any:
@@ -110,6 +124,49 @@ async def stream_trip(
             "Connection": "keep-alive",
         },
     )
+
+
+@router.get(
+    "/places/cities",
+    response_model=list[CitySuggestion],
+    tags=["places"],
+)
+async def search_cities(
+    text: Annotated[
+        str,
+        Query(
+            description="City or town name to autocomplete.",
+            max_length=CITY_QUERY_MAX_LENGTH,
+        ),
+    ],
+    client: Annotated[GeoapifyClient, Depends(get_geoapify_client)],
+    limit: Annotated[
+        int, Query(ge=MIN_AUTOCOMPLETE_LIMIT, le=MAX_AUTOCOMPLETE_LIMIT)
+    ] = MAX_AUTOCOMPLETE_LIMIT,
+) -> list[CitySuggestion]:
+    """Autocomplete city and town names for the frontend location inputs.
+
+    Read-only: returns only the fields the frontend needs (name, country,
+    country_code, latitude, longitude). Queries shorter than
+    ``CITY_QUERY_MIN_LENGTH`` characters return an empty list without contacting
+    the provider; an empty provider result also yields an empty list. A provider
+    failure yields a generic ``502`` without exposing internal details, and the
+    Geoapify API key never leaves the backend.
+    """
+    query = text.strip()
+    if len(query) < CITY_QUERY_MIN_LENGTH:
+        return []
+
+    try:
+        data = await client.autocomplete_cities(query, limit)
+    except GeoapifyError:
+        logger.warning("Geoapify city autocomplete lookup failed.")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=CITY_SUGGESTIONS_FAILED_DETAIL,
+        ) from None
+
+    return city_suggestions_from_response(data)
 
 
 @router.get(

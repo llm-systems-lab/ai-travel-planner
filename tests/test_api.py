@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from travel_agent.api.routes import (
+    CITY_SUGGESTIONS_FAILED_DETAIL,
     PLACE_DETAILS_FAILED_DETAIL,
     PLANNING_FAILED_DETAIL,
     get_geoapify_client,
@@ -199,7 +200,7 @@ def test_create_trip_does_not_send_telegram(
 
 
 class FakeGeoapifyClient:
-    """Minimal stand-in for :class:`GeoapifyClient` for the details endpoint."""
+    """Minimal stand-in for :class:`GeoapifyClient` for the places endpoints."""
 
     def __init__(
         self,
@@ -209,9 +210,17 @@ class FakeGeoapifyClient:
         self._data = data
         self._error = error
         self.calls: list[str] = []
+        self.autocomplete_calls: list[tuple[str, int]] = []
 
     async def place_details(self, place_id: str) -> dict[str, Any]:
         self.calls.append(place_id)
+        if self._error is not None:
+            raise self._error
+        assert self._data is not None
+        return self._data
+
+    async def autocomplete_cities(self, text: str, limit: int) -> dict[str, Any]:
+        self.autocomplete_calls.append((text, limit))
         if self._error is not None:
             raise self._error
         assert self._data is not None
@@ -280,5 +289,132 @@ def test_get_place_details_provider_error_is_generic(client: TestClient) -> None
 
     assert response.status_code == 502
     assert response.json()["detail"] == PLACE_DETAILS_FAILED_DETAIL
+    assert "secret" not in response.text
+    assert "boom" not in response.text
+
+
+def _city_payload() -> dict[str, Any]:
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "place_id": "city-1",
+                    "city": "Paris",
+                    "country": "France",
+                    "country_code": "fr",
+                    "lat": 48.8566,
+                    "lon": 2.3522,
+                    "formatted": "Paris, France",
+                    "state": "Île-de-France",
+                },
+            }
+        ],
+    }
+
+
+def test_search_cities_returns_only_frontend_fields(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "Par"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body == [
+        {
+            "name": "Paris",
+            "country": "France",
+            "country_code": "fr",
+            "latitude": 48.8566,
+            "longitude": 2.3522,
+        }
+    ]
+    assert fake.autocomplete_calls == [("Par", 5)]
+
+
+def test_search_cities_empty_results(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data={"type": "FeatureCollection", "features": []})
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "Nowhere"})
+
+    assert response.status_code == 200
+    assert response.json() == []
+    assert fake.autocomplete_calls == [("Nowhere", 5)]
+
+
+def test_search_cities_forwards_limit(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "Par", "limit": 3})
+
+    assert response.status_code == 200
+    assert fake.autocomplete_calls == [("Par", 3)]
+
+
+def test_search_cities_short_query_skips_provider(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "P"})
+
+    assert response.status_code == 200
+    assert response.json() == []
+    assert fake.autocomplete_calls == []
+
+
+def test_search_cities_blank_query_skips_provider(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "   "})
+
+    assert response.status_code == 200
+    assert response.json() == []
+    assert fake.autocomplete_calls == []
+
+
+@pytest.mark.parametrize("limit", [0, -1, 6, 100])
+def test_search_cities_limit_out_of_range_is_rejected(
+    client: TestClient, limit: int
+) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get(
+        "/api/v1/places/cities", params={"text": "Paris", "limit": limit}
+    )
+
+    assert response.status_code == 422
+    assert fake.autocomplete_calls == []
+
+
+def test_search_cities_missing_text_is_rejected(client: TestClient) -> None:
+    response = client.get("/api/v1/places/cities")
+
+    assert response.status_code == 422
+
+
+def test_search_cities_over_long_text_is_rejected(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(data=_city_payload())
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "x" * 257})
+
+    assert response.status_code == 422
+    assert fake.autocomplete_calls == []
+
+
+def test_search_cities_provider_error_is_generic(client: TestClient) -> None:
+    fake = FakeGeoapifyClient(error=GeoapifyError("boom: internal-secret"))
+    app.dependency_overrides[get_geoapify_client] = lambda: fake
+
+    response = client.get("/api/v1/places/cities", params={"text": "Paris"})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == CITY_SUGGESTIONS_FAILED_DETAIL
     assert "secret" not in response.text
     assert "boom" not in response.text

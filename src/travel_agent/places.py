@@ -18,7 +18,7 @@ from travel_agent.integrations.geoapify import (
     MUSEUM_CATEGORY,
     SUPPORTED_CATEGORIES,
 )
-from travel_agent.schemas import Place, PlaceDetails
+from travel_agent.schemas import CitySuggestion, Place, PlaceDetails
 
 PLACE_SEARCH_TOOLS = ("search_places",)
 
@@ -38,6 +38,7 @@ def target_place_count(trip_days: int) -> int:
     """
     days = max(trip_days, 1)
     return max(MIN_PLACE_TARGET, min(days * PLACES_PER_DAY, MAX_PLACE_TARGET))
+
 
 # Outcome of scanning the agent's tool messages for place-search results.
 STATUS_NOT_CALLED = "not_called"  # no place-search tool was invoked
@@ -333,6 +334,84 @@ def place_details_from_response(data: Any, place_id: str) -> PlaceDetails | None
         email=_contact_value(properties, "email"),
         wikipedia=_as_string(properties.get("wikipedia")),
     )
+
+
+def _city_name(properties: dict[str, Any]) -> str | None:
+    """Return a settlement name from a Geoapify feature's properties.
+
+    Geoapify autocomplete carries the settlement name in ``city``; ``name``,
+    ``address_line1`` and the first ``formatted`` segment are fallbacks so a
+    usable suggestion is never dropped when a field is absent.
+    """
+    for key in ("city", "name", "address_line1"):
+        value = _as_string(properties.get(key))
+        if value:
+            return value
+    formatted = _as_string(properties.get("formatted"))
+    if formatted:
+        return _as_string(formatted.split(",", 1)[0])
+    return None
+
+
+def city_suggestions_from_response(data: Any) -> list[CitySuggestion]:
+    """Parse a Geoapify Autocomplete response into city suggestions.
+
+    Only the fields the frontend needs are returned; every other provider field
+    is discarded. Features without a usable name, coordinates, country or
+    country code are skipped, and duplicates are collapsed on a stable key so the
+    provider repeating a result never yields duplicate suggestions. An
+    unreadable response yields an empty list.
+    """
+    features = data.get("features") if isinstance(data, dict) else None
+    if not isinstance(features, list):
+        return []
+
+    suggestions: list[CitySuggestion] = []
+    seen: set[Any] = set()
+    for feature in features:
+        properties = _feature_properties(feature)
+        if properties is None:
+            continue
+
+        name = _city_name(properties)
+        if not name:
+            continue
+
+        latitude = _bounded_number(properties.get("lat"), -90, 90)
+        longitude = _bounded_number(properties.get("lon"), -180, 180)
+        if latitude is None or longitude is None:
+            continue
+
+        country = _as_string(properties.get("country"))
+        country_code = _as_string(properties.get("country_code"))
+        if country is None or country_code is None:
+            continue
+
+        raw_place_id = _as_string(properties.get("place_id"))
+        key: Any = (
+            raw_place_id
+            if raw_place_id
+            else (
+                normalize_name(name),
+                country_code,
+                round(latitude, 6),
+                round(longitude, 6),
+            )
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+
+        suggestions.append(
+            CitySuggestion(
+                name=name,
+                country=country,
+                country_code=country_code,
+                latitude=latitude,
+                longitude=longitude,
+            )
+        )
+    return suggestions
 
 
 def _tool_call_index(messages: list[Any]) -> dict[str, str]:

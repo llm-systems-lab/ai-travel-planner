@@ -334,3 +334,68 @@ async def test_place_details_rejects_empty_id_before_request() -> None:
             await client.place_details("   ")
 
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_autocomplete_cities_sends_expected_params() -> None:
+    captured: dict[str, str] = {}
+    captured_path = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured_path
+        captured_path = request.url.path
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        result = await client.autocomplete_cities("Paris", limit=3)
+
+    assert result == {"type": "FeatureCollection", "features": []}
+    assert captured_path == "/v1/geocode/autocomplete"
+    assert captured["apiKey"] == "test-key"
+    assert captured["text"] == "Paris"
+    assert captured["type"] == "city"
+    assert captured["limit"] == "3"
+
+
+@pytest.mark.asyncio
+async def test_autocomplete_cities_strips_text() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        await client.autocomplete_cities("  Paris  ")
+
+    assert captured["text"] == "Paris"
+
+
+@pytest.mark.asyncio
+async def test_autocomplete_cities_caps_limit() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        await client.autocomplete_cities("Paris", limit=10_000)
+
+    assert captured["limit"] == "5"
+
+
+@pytest.mark.asyncio
+async def test_autocomplete_cities_rejects_empty_text_before_request() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _ok_response()
+
+    async with make_client(handler) as client:
+        with pytest.raises(GeoapifyError, match="autocomplete text"):
+            await client.autocomplete_cities("   ")
+
+    assert calls == []

@@ -153,11 +153,18 @@ project or over-fragment modules without a concrete reason.
 | `GET` | `/health` | Liveness probe → `{"status": "ok"}` |
 | `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` → `TravelPlan` |
 | `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
+| `GET` | `/api/v1/places/cities` | City/town autocomplete via Geoapify → list of city suggestions |
 
 - `POST /api/v1/trips` runs the whole workflow synchronously (tens of seconds to minutes)
   and returns `200` `TravelPlan`. Provider/planning failure → `502` with a generic
   `{"detail": "Travel planning failed. Please try again later."}`; body validation → `422`.
   API calls fail fast; smoke scripts can take ~4–5 minutes.
+- `GET /api/v1/places/cities` takes a required `text` query parameter and an optional
+  `limit` (1–5, default `5`; out-of-range → `422`). It calls Geoapify Autocomplete with
+  `type=city` using the server-side key, so provider street addresses and POIs are never
+  returned. Each suggestion has only `name`, `country`, `country_code`, `latitude` and
+  `longitude`. Queries shorter than 2 characters and empty provider results return `[]`
+  without contacting the provider; a provider failure → generic `502`.
 - `POST /api/v1/trips/stream` emits SSE `progress` (`{stage, status, message}`), then a
   `completed` (`{plan}`) or `error` (`{message}`) event, with a `: keep-alive` comment
   roughly every 15s. Stages: `initializing`, `transport`, `destination`,
