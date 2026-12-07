@@ -2,15 +2,21 @@ import {
   BadgePercent,
   Calendar,
   Compass,
+  History,
   Info,
+  Loader2,
   MapPin,
   Plane,
+  RotateCcw,
   Sparkles,
+  TriangleAlert,
   Wallet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -22,10 +28,20 @@ import {
 
 import heroImage from "@/assets/santorini-sunset.png";
 
-import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import {
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
 
+import { ApiError } from "./api/client";
+import { getTrip } from "./api/trips";
 import AccessPage from "./features/access/AccessPage";
 import RequireAccess from "./features/access/RequireAccess";
+import HistoryPage from "./features/history/HistoryPage";
 import NoResultsState from "./features/results/NoResultsState";
 import TripResults from "./features/results/TripResults";
 import TripForm from "./features/trip/TripForm";
@@ -122,87 +138,100 @@ function HomePage() {
               <Plane className="size-6 text-blue-600" />
               Travel Planning Agent
             </a>
-            <Dialog>
-              <DialogTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="rounded-full bg-white/70 backdrop-blur"
-                >
-                  <Info className="size-4" />
-                  About
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-                <DialogHeader>
-                  <DialogTitle>Travel Planning Agent</DialogTitle>
-                  <DialogDescription>
-                    Your AI-powered travel planning assistant
-                  </DialogDescription>
-                </DialogHeader>
+            <div className="flex items-center gap-2">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="rounded-full bg-white/70 backdrop-blur"
+              >
+                <Link to="/history">
+                  <History className="size-4" />
+                  My trips
+                </Link>
+              </Button>
+              <Dialog>
+                <DialogTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-full bg-white/70 backdrop-blur"
+                  >
+                    <Info className="size-4" />
+                    About
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+                  <DialogHeader>
+                    <DialogTitle>Travel Planning Agent</DialogTitle>
+                    <DialogDescription>
+                      Your AI-powered travel planning assistant
+                    </DialogDescription>
+                  </DialogHeader>
 
-                <p className="text-sm text-muted-foreground">
-                  Plan your next trip with an AI agent that searches real travel
-                  options and builds a personalized itinerary.
-                </p>
-
-                <section className="flex flex-col gap-3">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    What it can do
-                  </h3>
-                  <ul className="flex flex-col gap-3">
-                    {CAPABILITIES.map(({ icon: Icon, title, description }) => (
-                      <li key={title} className="flex items-start gap-3">
-                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                          <Icon className="size-4" />
-                        </span>
-                        <span className="flex flex-col">
-                          <span className="text-sm font-medium text-foreground">
-                            {title}
-                          </span>
-                          <span className="text-sm text-muted-foreground">
-                            {description}
-                          </span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-
-                <section className="flex flex-col gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    How it works
-                  </h3>
                   <p className="text-sm text-muted-foreground">
-                    Powered by an AI agent built with LangGraph, using MCP
-                    servers to connect external travel search and location
-                    services.
+                    Plan your next trip with an AI agent that searches real travel
+                    options and builds a personalized itinerary.
                   </p>
-                </section>
 
-                <section className="flex flex-col gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    Technology stack
-                  </h3>
-                  <ul className="flex flex-wrap gap-1.5">
-                    {TECH_STACK.map((tech) => (
-                      <li
-                        key={tech}
-                        className="rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
-                      >
-                        {tech}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
+                  <section className="flex flex-col gap-3">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      What it can do
+                    </h3>
+                    <ul className="flex flex-col gap-3">
+                      {CAPABILITIES.map(({ icon: Icon, title, description }) => (
+                        <li key={title} className="flex items-start gap-3">
+                          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                            <Icon className="size-4" />
+                          </span>
+                          <span className="flex flex-col">
+                            <span className="text-sm font-medium text-foreground">
+                              {title}
+                            </span>
+                            <span className="text-sm text-muted-foreground">
+                              {description}
+                            </span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
 
-                <p className="border-t border-border pt-4 text-xs text-muted-foreground">
-                  An AI engineering portfolio project demonstrating practical AI
-                  agents, tool calling, MCP integrations, and end-to-end
-                  application development.
-                </p>
-              </DialogContent>
-            </Dialog>
+                  <section className="flex flex-col gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      How it works
+                    </h3>
+                    <p className="text-sm text-muted-foreground">
+                      Powered by an AI agent built with LangGraph, using MCP
+                      servers to connect external travel search and location
+                      services.
+                    </p>
+                  </section>
+
+                  <section className="flex flex-col gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      Technology stack
+                    </h3>
+                    <ul className="flex flex-wrap gap-1.5">
+                      {TECH_STACK.map((tech) => (
+                        <li
+                          key={tech}
+                          className="rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
+                        >
+                          {tech}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+
+                  <p className="border-t border-border pt-4 text-xs text-muted-foreground">
+                    An AI engineering portfolio project demonstrating practical AI
+                    agents, tool calling, MCP integrations, and end-to-end
+                    application development.
+                  </p>
+                </DialogContent>
+              </Dialog>
+            </div>
           </header>
 
           <div id="about" className="max-w-2xl pb-16 pt-8 sm:pt-12">
@@ -235,9 +264,100 @@ function HomePage() {
   );
 }
 
+function ResultsStatus({
+  variant,
+  title,
+  message,
+  onRetry,
+}: {
+  variant: "loading" | "error";
+  title: string;
+  message?: string;
+  onRetry?: () => void;
+}) {
+  const isError = variant === "error";
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#f1f6fd] px-4 py-16 text-foreground">
+      <Card className="flex max-w-md flex-col items-center gap-4 rounded-3xl border-0 bg-white p-8 text-center shadow-2xl shadow-slate-900/10 ring-1 ring-slate-200/70">
+        <span
+          className={`flex size-14 items-center justify-center rounded-full ${
+            isError ? "bg-red-50 text-red-600" : "bg-blue-50 text-blue-600"
+          }`}
+        >
+          {isError ? (
+            <TriangleAlert className="size-7" />
+          ) : (
+            <Loader2 className="size-7 animate-spin" />
+          )}
+        </span>
+        <div className="flex flex-col gap-2">
+          <h1 className="text-xl font-bold text-slate-900">{title}</h1>
+          {message ? (
+            <p className="text-sm text-muted-foreground">{message}</p>
+          ) : null}
+        </div>
+        {onRetry ? (
+          <Button className="mt-2 h-11 rounded-full px-6" onClick={onRetry}>
+            <RotateCcw className="size-4" />
+            Retry
+          </Button>
+        ) : null}
+      </Card>
+    </div>
+  );
+}
+
 function ResultsPage() {
-  const { plan } = useTrip();
+  const { plan, setPlan } = useTrip();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const tripId = searchParams.get("tripId");
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  // Opening a saved trip loads its stored plan (a DB read, never a new run).
+  useEffect(() => {
+    if (!tripId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    getTrip(tripId)
+      .then((record) => {
+        if (!cancelled) setPlan(record.plan);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(
+            err instanceof ApiError
+              ? err.message
+              : "We couldn't open this trip. Please try again.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tripId, attempt, setPlan]);
+
+  if (tripId && loading) {
+    return <ResultsStatus variant="loading" title="Opening your trip…" />;
+  }
+
+  if (tripId && error) {
+    return (
+      <ResultsStatus
+        variant="error"
+        title="We couldn't open this trip"
+        message={error}
+        onRetry={() => setAttempt((value) => value + 1)}
+      />
+    );
+  }
 
   if (!plan) {
     return <NoResultsState onPlanAnother={() => navigate("/")} />;
@@ -252,6 +372,7 @@ function App() {
       <Route element={<RequireAccess />}>
         <Route path="/" element={<HomePage />} />
         <Route path="/results" element={<ResultsPage />} />
+        <Route path="/history" element={<HistoryPage />} />
       </Route>
       <Route path="/access" element={<AccessPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />

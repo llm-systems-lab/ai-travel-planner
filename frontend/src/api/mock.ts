@@ -385,12 +385,19 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
 /** Replace `apiRequest` in mock mode; only the supported paths resolve. */
 export async function mockApiRequest<T>(
   path: string,
-  options: { signal?: AbortSignal } = {},
+  options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   await sleep(250)
   if (options.signal?.aborted) throw abortError()
 
   const url = new URL(path, 'https://mock.local')
+  if (url.pathname === '/api/v1/trips') {
+    // Creation returns a local plan; the history list is empty in mock mode.
+    if (options.method === 'POST') {
+      return buildMockPlan(options.body as TravelRequest) as T
+    }
+    return [] as unknown as T
+  }
   if (url.pathname === '/api/v1/places/cities') {
     const text = url.searchParams.get('text') ?? ''
     const limit = Number(url.searchParams.get('limit') ?? 5)

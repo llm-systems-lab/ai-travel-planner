@@ -171,54 +171,61 @@ function TripLoading({
           </div>
         </div>
 
-        <ul className="grid gap-3 sm:grid-cols-2">
-          {visibleStages.map((stage) => {
-            const meta = STAGE_META[stage]
-            if (!meta) return null
-            const { icon: Icon, title, description } = meta
-            const { status, message } = stageState(stage, events)
-            const active = status === 'active'
-            const done = status === 'done'
-            return (
-              <li
-                key={stage}
-                aria-current={active ? 'step' : undefined}
-                className={`flex items-start gap-3 rounded-2xl border p-3 transition ${
-                  active
-                    ? 'border-blue-300 bg-blue-50/40'
-                    : 'border-border/70 bg-white/60'
-                }`}
-              >
-                <span
-                  className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
-                    done
-                      ? 'bg-emerald-50 text-emerald-600'
-                      : active
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-blue-50 text-blue-600'
+        {events.length > 0 ? (
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {visibleStages.map((stage) => {
+              const meta = STAGE_META[stage]
+              if (!meta) return null
+              const { icon: Icon, title, description } = meta
+              const { status, message } = stageState(stage, events)
+              const active = status === 'active'
+              const done = status === 'done'
+              return (
+                <li
+                  key={stage}
+                  aria-current={active ? 'step' : undefined}
+                  className={`flex items-start gap-3 rounded-2xl border p-3 transition ${
+                    active
+                      ? 'border-blue-300 bg-blue-50/40'
+                      : 'border-border/70 bg-white/60'
                   }`}
                 >
-                  <Icon className={active ? 'size-4' : 'size-4 opacity-90'} />
-                </span>
-                <span className="grid gap-0.5">
-                  <span className="text-sm font-medium text-foreground">
-                    {title}
+                  <span
+                    className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
+                      done
+                        ? 'bg-emerald-50 text-emerald-600'
+                        : active
+                          ? 'bg-blue-100 text-blue-700'
+                          : 'bg-blue-50 text-blue-600'
+                    }`}
+                  >
+                    <Icon className={active ? 'size-4' : 'size-4 opacity-90'} />
                   </span>
-                  <span className="text-xs text-muted-foreground">
-                    {message || description}
+                  <span className="grid gap-0.5">
+                    <span className="text-sm font-medium text-foreground">
+                      {title}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {message || description}
+                    </span>
                   </span>
-                </span>
-                <span className="ml-auto shrink-0">
-                  {active ? (
-                    <Loader2 className="size-4 motion-safe:animate-spin text-blue-600" />
-                  ) : done ? (
-                    <Check className="size-4 text-emerald-600" />
-                  ) : null}
-                </span>
-              </li>
-            )
-          })}
-        </ul>
+                  <span className="ml-auto shrink-0">
+                    {active ? (
+                      <Loader2 className="size-4 motion-safe:animate-spin text-blue-600" />
+                    ) : done ? (
+                      <Check className="size-4 text-emerald-600" />
+                    ) : null}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <p className="text-center text-sm text-muted-foreground">
+            Searching flights and hotels, researching places, and assembling
+            your itinerary.
+          </p>
+        )}
 
         <footer className="flex items-center justify-center gap-2 text-center text-xs text-muted-foreground">
           <Clock className="size-3.5 shrink-0" />

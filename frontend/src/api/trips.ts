@@ -1,6 +1,22 @@
-import type { TravelPlan, TravelRequest } from '../types/api'
+import type {
+  TripRecord,
+  TripSummary,
+  TravelPlan,
+  TravelRequest,
+} from '../types/api'
 
-import { TRIP_TIMEOUT_MS, apiRequest } from './client'
+import { DEFAULT_TIMEOUT_MS, TRIP_TIMEOUT_MS, apiRequest } from './client'
+
+/**
+ * History calls use the app default timeout: they are quick on a warm backend,
+ * but a Render cold start can take much longer than a fail-fast timeout, which
+ * would otherwise cancel the request. (`createTrip` uses `TRIP_TIMEOUT_MS`.)
+ */
+export const HISTORY_TIMEOUT_MS = DEFAULT_TIMEOUT_MS
+
+interface SignalOption {
+  signal?: AbortSignal
+}
 
 /**
  * Generate a travel plan via `POST /api/v1/trips`.
@@ -9,11 +25,49 @@ import { TRIP_TIMEOUT_MS, apiRequest } from './client'
  * schema), so the response is consumed directly without an envelope. Uses the
  * dedicated `TRIP_TIMEOUT_MS`; the request is never automatically retried, so a
  * timed-out run is not duplicated while the backend may still be executing it.
+ *
+ * This is also the endpoint the backend persists from, so the generated trip
+ * appears in the client's history (keyed by the `X-Client-ID` header).
  */
-export function createTrip(request: TravelRequest): Promise<TravelPlan> {
+export function createTrip(
+  request: TravelRequest,
+  options: SignalOption = {},
+): Promise<TravelPlan> {
   return apiRequest<TravelPlan>('/api/v1/trips', {
     method: 'POST',
     body: request,
     timeoutMs: TRIP_TIMEOUT_MS,
+    signal: options.signal,
+  })
+}
+
+/** List the client's saved trips, newest first (`GET /api/v1/trips`). */
+export function listTrips(options: SignalOption = {}): Promise<TripSummary[]> {
+  return apiRequest<TripSummary[]>('/api/v1/trips', {
+    timeoutMs: HISTORY_TIMEOUT_MS,
+    signal: options.signal,
+  })
+}
+
+/** Retrieve a saved trip with its full plan (`GET /api/v1/trips/{id}`). */
+export function getTrip(
+  tripId: string,
+  options: SignalOption = {},
+): Promise<TripRecord> {
+  return apiRequest<TripRecord>(`/api/v1/trips/${encodeURIComponent(tripId)}`, {
+    timeoutMs: HISTORY_TIMEOUT_MS,
+    signal: options.signal,
+  })
+}
+
+/** Delete a saved trip (`DELETE /api/v1/trips/{id}`; the backend replies 204). */
+export function deleteTrip(
+  tripId: string,
+  options: SignalOption = {},
+): Promise<void> {
+  return apiRequest<void>(`/api/v1/trips/${encodeURIComponent(tripId)}`, {
+    method: 'DELETE',
+    timeoutMs: HISTORY_TIMEOUT_MS,
+    signal: options.signal,
   })
 }

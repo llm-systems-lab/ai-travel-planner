@@ -8,6 +8,7 @@ import {
   throwIfUnauthorized,
 } from './client'
 import { mockStreamTrip, mocksEnabled } from './mock'
+import { clientHeaders } from './clientId'
 import { authHeaders } from './token'
 
 /**
@@ -101,6 +102,7 @@ export async function streamTrip(
     Accept: 'text/event-stream',
   }
   Object.assign(headers, authHeaders())
+  Object.assign(headers, clientHeaders())
 
   let response: Response
   try {

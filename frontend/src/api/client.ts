@@ -1,6 +1,7 @@
 import type { ValidationErrorResponse, ValidationIssue } from '../types/api'
 
 import { mockApiRequest, mocksEnabled } from './mock'
+import { clientHeaders } from './clientId'
 import { authHeaders, handleUnauthorized } from './token'
 
 /**
@@ -86,7 +87,7 @@ export class ApiUnauthorizedError extends ApiError {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'DELETE'
   body?: unknown
   timeoutMs?: number
   signal?: AbortSignal
@@ -157,7 +158,11 @@ export async function apiRequest<T>(
   options: RequestOptions = {},
 ): Promise<T> {
   if (mocksEnabled()) {
-    return mockApiRequest<T>(path, { signal: options.signal })
+    return mockApiRequest<T>(path, {
+      method: options.method,
+      body: options.body,
+      signal: options.signal,
+    })
   }
 
   if (!baseUrl) {
@@ -176,6 +181,7 @@ export async function apiRequest<T>(
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (auth) Object.assign(headers, authHeaders())
+  Object.assign(headers, clientHeaders())
 
   let response: Response
   try {
@@ -201,6 +207,8 @@ export async function apiRequest<T>(
 
   if (response.ok) {
     if (data === null) {
+      // Empty body is valid for void responses such as `204 No Content`.
+      if (text.trim().length === 0) return undefined as T
       throw new ApiError('The backend returned an invalid JSON response.', {
         status: response.status,
       })

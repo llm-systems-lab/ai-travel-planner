@@ -206,6 +206,35 @@ export interface TravelPlan {
   notes: string[]
 }
 
+/**
+ * A saved trip without its full plan, from `GET /api/v1/trips` (backend
+ * `TripSummary`). Trips are scoped to the `X-Client-ID` visitor id.
+ */
+export interface TripSummary {
+  id: string
+  origin: string
+  destination: string
+  /** ISO date, e.g. "2026-12-15". */
+  departure_date: string
+  /** ISO date. */
+  return_date: string
+  /** ISO datetime the trip was saved. */
+  created_at: string
+  adults: number
+  children_ages: number[]
+  /** Decimal serialized as a string, or null when it could not be computed. */
+  estimated_total_cost: string | null
+  currency: string
+  /** Destination centre for a map preview; null when unverified/unavailable. */
+  destination_latitude: number | null
+  destination_longitude: number | null
+}
+
+/** A saved trip including its full plan, from `GET /api/v1/trips/{id}`. */
+export interface TripRecord extends TripSummary {
+  plan: TravelPlan
+}
+
 export interface ValidationIssue {
   loc: (string | number)[]
   msg: string

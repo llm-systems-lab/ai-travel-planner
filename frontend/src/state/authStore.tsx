@@ -9,6 +9,7 @@ import {
 } from 'react'
 
 import { UNAUTHORIZED_EVENT, getAccessToken } from '../api/token'
+import { ensureClientId } from '../api/clientId'
 
 interface AuthContextValue {
   /** Whether a (possibly expired) access token is currently held. */
@@ -37,6 +38,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
   }, [])
+
+  // Once unlocked (fresh login or a pre-existing token), make sure the browser
+  // has a stable visitor id for trip requests; it is created only if missing.
+  useEffect(() => {
+    if (authenticated) ensureClientId()
+  }, [authenticated])
 
   const markAuthenticated = useCallback(() => setAuthenticated(true), [])
 
