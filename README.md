@@ -69,8 +69,8 @@ Implemented in this repository:
   flight + hotel combinations whose comparable total is within it are eligible for the
   Selection Agent; if nothing fits, the cheapest available combination is selected and the
   plan reports that the budget could not be met. Leaving budget unspent is never penalised.
-  The returned hotels are grouped by the remaining budget (up to 3 within budget, 2 within
-  30% above it, and 2 further above it, capped at 7), with empty groups omitted and the
+  The returned hotels are grouped by the remaining budget (up to 6 within budget, 3 within
+  30% above it, and 3 further above it, capped at 12), with empty groups omitted and the
   within-budget (or cheapest fallback) hotel always selected.
 - **Deterministic parsing and guardrails around the LLM**, using the actual provider
   responses:
@@ -161,8 +161,8 @@ is used instead, so the budget ceiling is always enforced. Rate limits are not r
 the Selection Agent (it falls back immediately).
 
 Independently of the candidate selection, the returned `hotel_options` are grouped by the
-remaining budget: up to 3 hotels within budget, up to 2 within 30% above it, and up to 2
-further above it (at most 7 in total). Empty groups are omitted, a hotel never appears
+remaining budget: up to 6 hotels within budget, up to 3 within 30% above it, and up to 3
+further above it (at most 12 in total). Empty groups are omitted, a hotel never appears
 twice, and the selected hotel is always included and listed first.
 
 ### Agents (Google Gemini)
