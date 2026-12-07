@@ -290,7 +290,11 @@ class TravelPlan(BaseModel):
 
 
 class TripSummary(BaseModel):
-    """A persisted trip without the (potentially large) full plan."""
+    """A persisted trip without the (potentially large) full plan.
+
+    Carries the fields the history UI needs to render a card (travelers,
+    estimated cost and the destination coordinates used for a map preview).
+    """
 
     id: UUID
     origin: str
@@ -298,6 +302,12 @@ class TripSummary(BaseModel):
     departure_date: date
     return_date: date
     created_at: datetime
+    adults: int
+    children_ages: list[int] = Field(default_factory=list)
+    estimated_total_cost: Decimal | None = None
+    currency: str
+    destination_latitude: float | None = None
+    destination_longitude: float | None = None
 
 
 class TripRecord(TripSummary):

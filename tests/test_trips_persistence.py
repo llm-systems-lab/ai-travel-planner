@@ -7,6 +7,7 @@ generation is a fake graph; the LLM workflow is never invoked.
 
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -23,7 +24,7 @@ from travel_agent.db.dependencies import get_trip_repository
 from travel_agent.db.models import Trip
 from travel_agent.db.repository import TripRepository
 from travel_agent.main import app
-from travel_agent.schemas import TravelPlan, TravelRequest
+from travel_agent.schemas import TravelPlan, TravelRequest, WeatherForecast
 
 CLIENT_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 CLIENT_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -95,6 +96,7 @@ async def _seed(
     client_id: str,
     origin: str,
     created_at: datetime,
+    plan: TravelPlan | None = None,
 ) -> Trip:
     trip = Trip(
         client_id=UUID(client_id),
@@ -102,7 +104,7 @@ async def _seed(
         destination="London, United Kingdom",
         departure_date=date(2026, 12, 15),
         return_date=date(2026, 12, 18),
-        plan=_plan().model_dump(mode="json"),
+        plan=(plan or _plan()).model_dump(mode="json"),
         created_at=created_at,
     )
     async with factory() as session:
@@ -141,6 +143,50 @@ async def test_create_trip_persists_and_lists(
     assert [item["origin"] for item in items] == ["Warsaw, Poland"]
     assert items[0]["id"] == str(rows[0].id)
     assert "plan" not in items[0]
+    assert items[0]["adults"] == 1
+    assert items[0]["children_ages"] == []
+    assert items[0]["currency"] == "EUR"
+    assert items[0]["estimated_total_cost"] is None
+    assert items[0]["destination_latitude"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_summary_includes_plan_details_and_coordinates(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    request = TravelRequest.model_validate(
+        {**request_payload(), "adults": 2, "children_ages": [5, 8], "currency": "USD"}
+    )
+    plan = TravelPlan(
+        request=request,
+        currency="USD",
+        estimated_total_cost=Decimal("1234.56"),
+        weather=WeatherForecast(
+            latitude=41.9028,
+            longitude=12.4964,
+            timezone="Europe/Rome",
+            forecast_available=True,
+            days=[],
+        ),
+    )
+    await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        plan=plan,
+    )
+
+    response = await client.get("/api/v1/trips", headers={"X-Client-ID": CLIENT_A})
+
+    assert response.status_code == 200
+    item = response.json()[0]
+    assert item["adults"] == 2
+    assert item["children_ages"] == [5, 8]
+    assert item["estimated_total_cost"] == "1234.56"
+    assert item["currency"] == "USD"
+    assert item["destination_latitude"] == 41.9028
+    assert item["destination_longitude"] == 12.4964
 
 
 # --- client isolation and ordering ------------------------------------------
