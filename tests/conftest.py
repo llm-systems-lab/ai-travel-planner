@@ -68,3 +68,18 @@ def _disable_selection_agent(monkeypatch: pytest.MonkeyPatch) -> None:
         raise RuntimeError("Selection Agent disabled in tests.")
 
     monkeypatch.setattr(nodes, "create_selection_agent", _unavailable)
+
+
+@pytest.fixture(autouse=True)
+def _disable_trip_repository() -> Iterator[None]:
+    """Keep tests offline: no database unless a test overrides the repository.
+
+    Tests that exercise persistence replace ``get_trip_repository`` with a
+    repository backed by an in-memory database, which takes precedence.
+    """
+    from travel_agent.db.dependencies import get_trip_repository
+    from travel_agent.main import app
+
+    app.dependency_overrides[get_trip_repository] = lambda: None
+    yield
+    app.dependency_overrides.pop(get_trip_repository, None)

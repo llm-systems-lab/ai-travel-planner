@@ -4,6 +4,7 @@ import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -286,3 +287,20 @@ class TravelPlan(BaseModel):
     selected_flight: FlightOption | None = None
     selected_hotel: HotelOption | None = None
     notes: list[str] = Field(default_factory=list)
+
+
+class TripSummary(BaseModel):
+    """A persisted trip without the (potentially large) full plan."""
+
+    id: UUID
+    origin: str
+    destination: str
+    departure_date: date
+    return_date: date
+    created_at: datetime
+
+
+class TripRecord(TripSummary):
+    """A persisted trip including its full generated plan."""
+
+    plan: TravelPlan

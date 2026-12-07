@@ -1,0 +1,270 @@
+"""Persistence, client-isolation and history-endpoint tests.
+
+These run the real SQLAlchemy repository against an in-memory SQLite database
+(via aiosqlite), so no PostgreSQL server or network access is required. Trip
+generation is a fake graph; the LLM workflow is never invoked.
+"""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from travel_agent.api.routes import get_graph
+from travel_agent.db.base import Base
+from travel_agent.db.dependencies import get_trip_repository
+from travel_agent.db.models import Trip
+from travel_agent.db.repository import TripRepository
+from travel_agent.main import app
+from travel_agent.schemas import TravelPlan, TravelRequest
+
+CLIENT_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+CLIENT_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+
+def request_payload() -> dict[str, Any]:
+    return {
+        "origin": "Warsaw, Poland",
+        "destination": "London, United Kingdom",
+        "departure_date": "2026-12-15",
+        "return_date": "2026-12-18",
+        "adults": 1,
+    }
+
+
+def _plan() -> TravelPlan:
+    request = TravelRequest.model_validate(request_payload())
+    return TravelPlan(request=request, currency="EUR", notes=["ok"])
+
+
+class FakeGraph:
+    """Minimal stand-in for the compiled LangGraph workflow."""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        self._result = result
+
+    async def ainvoke(
+        self, state: dict[str, Any], config: Any = None
+    ) -> dict[str, Any]:
+        return self._result
+
+
+@pytest_asyncio.fixture
+async def session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """An in-memory SQLite database with the schema created."""
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def client(
+    session_factory: async_sessionmaker[AsyncSession],
+    configured_access: Any,
+    auth_headers: dict[str, str],
+) -> AsyncIterator[AsyncClient]:
+    app.dependency_overrides[get_trip_repository] = lambda: TripRepository(
+        session_factory
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as http:
+        http.headers.update(auth_headers)
+        yield http
+    app.dependency_overrides.clear()
+
+
+async def _seed(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    client_id: str,
+    origin: str,
+    created_at: datetime,
+) -> Trip:
+    trip = Trip(
+        client_id=UUID(client_id),
+        origin=origin,
+        destination="London, United Kingdom",
+        departure_date=date(2026, 12, 15),
+        return_date=date(2026, 12, 18),
+        plan=_plan().model_dump(mode="json"),
+        created_at=created_at,
+    )
+    async with factory() as session:
+        session.add(trip)
+        await session.commit()
+        await session.refresh(trip)
+    return trip
+
+
+# --- persistence -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_trip_persists_and_lists(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    app.dependency_overrides[get_graph] = lambda: FakeGraph({"final_plan": _plan()})
+
+    response = await client.post(
+        "/api/v1/trips", json=request_payload(), headers={"X-Client-ID": CLIENT_A}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["currency"] == "EUR"
+
+    async with session_factory() as session:
+        rows = (await session.execute(select(Trip))).scalars().all()
+    assert len(rows) == 1
+    assert str(rows[0].client_id) == CLIENT_A
+    assert rows[0].origin == "Warsaw, Poland"
+    assert rows[0].plan["currency"] == "EUR"
+
+    listing = await client.get("/api/v1/trips", headers={"X-Client-ID": CLIENT_A})
+    assert listing.status_code == 200
+    items = listing.json()
+    assert [item["origin"] for item in items] == ["Warsaw, Poland"]
+    assert items[0]["id"] == str(rows[0].id)
+    assert "plan" not in items[0]
+
+
+# --- client isolation and ordering ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_is_scoped_to_client_newest_first(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    await _seed(session_factory, client_id=CLIENT_A, origin="Older", created_at=now)
+    await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Newer",
+        created_at=now + timedelta(hours=1),
+    )
+    await _seed(
+        session_factory, client_id=CLIENT_B, origin="Other client", created_at=now
+    )
+
+    response = await client.get("/api/v1/trips", headers={"X-Client-ID": CLIENT_A})
+
+    assert response.status_code == 200
+    assert [item["origin"] for item in response.json()] == ["Newer", "Older"]
+
+
+@pytest.mark.asyncio
+async def test_get_trip_is_scoped_to_client(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    owner = await client.get(
+        f"/api/v1/trips/{trip.id}", headers={"X-Client-ID": CLIENT_A}
+    )
+    assert owner.status_code == 200
+    body = owner.json()
+    assert body["origin"] == "Warsaw, Poland"
+    assert body["plan"]["currency"] == "EUR"
+
+    other = await client.get(
+        f"/api/v1/trips/{trip.id}", headers={"X-Client-ID": CLIENT_B}
+    )
+    assert other.status_code == 404
+
+
+# --- delete ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_is_scoped_to_client(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    forbidden = await client.delete(
+        f"/api/v1/trips/{trip.id}", headers={"X-Client-ID": CLIENT_B}
+    )
+    assert forbidden.status_code == 404
+
+    async with session_factory() as session:
+        assert await session.get(Trip, trip.id) is not None
+
+    owner = await client.delete(
+        f"/api/v1/trips/{trip.id}", headers={"X-Client-ID": CLIENT_A}
+    )
+    assert owner.status_code == 204
+
+    async with session_factory() as session:
+        assert await session.get(Trip, trip.id) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_missing_trip_returns_not_found(client: AsyncClient) -> None:
+    response = await client.delete(
+        "/api/v1/trips/00000000-0000-0000-0000-000000000000",
+        headers={"X-Client-ID": CLIENT_A},
+    )
+    assert response.status_code == 404
+
+
+# --- header validation -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("post", "/api/v1/trips"),
+        ("get", "/api/v1/trips"),
+        ("get", "/api/v1/trips/00000000-0000-0000-0000-000000000000"),
+        ("delete", "/api/v1/trips/00000000-0000-0000-0000-000000000000"),
+    ],
+)
+async def test_client_id_header_is_required(
+    client: AsyncClient, method: str, path: str
+) -> None:
+    response = await getattr(client, method)(path)
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_client_id_header_must_be_a_uuid(client: AsyncClient) -> None:
+    response = await client.get("/api/v1/trips", headers={"X-Client-ID": "not-a-uuid"})
+    assert response.status_code == 422
+
+
+# --- access control ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_history_requires_access_token() -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as http:
+        response = await http.get("/api/v1/trips", headers={"X-Client-ID": CLIENT_A})
+    assert response.status_code == 401

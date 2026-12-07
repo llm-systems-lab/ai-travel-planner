@@ -3,12 +3,29 @@
 import logging
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Path,
+    Query,
+    Response,
+    status,
+)
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from travel_agent.api.auth import require_access_token
 from travel_agent.api.streaming import stream_progress
+from travel_agent.db.dependencies import (
+    TRIP_HISTORY_UNAVAILABLE_DETAIL,
+    get_trip_repository,
+)
+from travel_agent.db.models import Trip
+from travel_agent.db.repository import TripRepository
 from travel_agent.graph import graph as compiled_graph
 from travel_agent.integrations.geoapify import (
     MAX_AUTOCOMPLETE_LIMIT,
@@ -20,7 +37,14 @@ from travel_agent.places import (
     city_suggestions_from_response,
     place_details_from_response,
 )
-from travel_agent.schemas import CitySuggestion, PlaceDetails, TravelPlan, TravelRequest
+from travel_agent.schemas import (
+    CitySuggestion,
+    PlaceDetails,
+    TravelPlan,
+    TravelRequest,
+    TripRecord,
+    TripSummary,
+)
 from travel_agent.state import create_initial_state
 from travel_agent.tracing import run_config
 
@@ -35,12 +59,18 @@ router = APIRouter(
 PLANNING_FAILED_DETAIL = "Travel planning failed. Please try again later."
 PLACE_DETAILS_FAILED_DETAIL = "Place details are unavailable. Please try again later."
 PLACE_ID_MAX_LENGTH = 256
+TRIP_NOT_FOUND_DETAIL = "Trip not found."
 
 CITY_SUGGESTIONS_FAILED_DETAIL = (
     "City suggestions are unavailable. Please try again later."
 )
 CITY_QUERY_MIN_LENGTH = 2
 CITY_QUERY_MAX_LENGTH = 256
+
+# The client identifies itself with an opaque UUID; used to scope persistence.
+ClientId = Annotated[
+    UUID, Header(alias="X-Client-ID", description="Opaque client identifier (UUID).")
+]
 
 
 def get_graph() -> Any:
@@ -71,17 +101,74 @@ async def get_geoapify_client() -> AsyncIterator[GeoapifyClient]:
         await client.aclose()
 
 
+def _require_repository(repository: TripRepository | None) -> TripRepository:
+    """Return the repository or fail with ``503`` when persistence is off."""
+    if repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=TRIP_HISTORY_UNAVAILABLE_DETAIL,
+        )
+    return repository
+
+
+def _trip_summary(trip: Trip) -> TripSummary:
+    return TripSummary(
+        id=trip.id,
+        origin=trip.origin,
+        destination=trip.destination,
+        departure_date=trip.departure_date,
+        return_date=trip.return_date,
+        created_at=trip.created_at,
+    )
+
+
+def _trip_record(trip: Trip) -> TripRecord:
+    return TripRecord(
+        **_trip_summary(trip).model_dump(),
+        plan=TravelPlan.model_validate(trip.plan),
+    )
+
+
+async def _persist_trip(
+    repository: TripRepository | None,
+    client_id: UUID,
+    plan: TravelPlan,
+) -> None:
+    """Store the generated plan when persistence is configured.
+
+    Best-effort by design: a storage failure is logged but never fails an
+    otherwise successful plan, so the existing API response contract holds even
+    when the database is unavailable.
+    """
+    if repository is None:
+        return
+    try:
+        await repository.create(
+            client_id=client_id,
+            origin=plan.request.origin,
+            destination=plan.request.destination,
+            departure_date=plan.request.departure_date,
+            return_date=plan.request.return_date,
+            plan=plan.model_dump(mode="json"),
+        )
+    except SQLAlchemyError:
+        logger.exception("Failed to persist the generated trip.")
+
+
 @router.post("/trips", response_model=TravelPlan)
 async def create_trip(
     request: TravelRequest,
     workflow: Annotated[Any, Depends(get_graph)],
+    client_id: ClientId,
+    repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
 ) -> TravelPlan:
     """Plan a trip and return the resulting :class:`TravelPlan`.
 
     Runs the existing LangGraph workflow asynchronously. The workflow itself
     delivers the plan via Telegram when appropriate, so this endpoint never
     sends a notification on its own. Provider and planning failures are reported
-    as a generic ``502`` without exposing internal details.
+    as a generic ``502`` without exposing internal details. On success the plan
+    is stored for the client (``X-Client-ID``) when persistence is configured.
     """
     config = run_config()
     try:
@@ -103,7 +190,53 @@ async def create_trip(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=PLANNING_FAILED_DETAIL,
         ) from None
+
+    await _persist_trip(repository, client_id, plan)
     return plan
+
+
+@router.get("/trips", response_model=list[TripSummary])
+async def list_trips(
+    client_id: ClientId,
+    repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
+) -> list[TripSummary]:
+    """List the client's saved trips, newest first."""
+    trips = await _require_repository(repository).list_for_client(client_id)
+    return [_trip_summary(trip) for trip in trips]
+
+
+@router.get("/trips/{trip_id}", response_model=TripRecord)
+async def get_trip(
+    trip_id: UUID,
+    client_id: ClientId,
+    repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
+) -> TripRecord:
+    """Return one saved trip with its full plan, scoped to the client."""
+    trip = await _require_repository(repository).get_for_client(trip_id, client_id)
+    if trip is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=TRIP_NOT_FOUND_DETAIL,
+        )
+    return _trip_record(trip)
+
+
+@router.delete("/trips/{trip_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_trip(
+    trip_id: UUID,
+    client_id: ClientId,
+    repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
+) -> Response:
+    """Delete one saved trip, scoped to the client."""
+    deleted = await _require_repository(repository).delete_for_client(
+        trip_id, client_id
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=TRIP_NOT_FOUND_DETAIL,
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/trips/stream")
