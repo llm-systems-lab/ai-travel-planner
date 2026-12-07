@@ -1,5 +1,6 @@
 import { format, parseISO } from 'date-fns'
 import {
+  ArrowLeft,
   ArrowRight,
   CalendarDays,
   Clock,
@@ -7,7 +8,6 @@ import {
   History,
   Loader2,
   MapPin,
-  Plane,
   RotateCcw,
   Trash2,
   TriangleAlert,
@@ -272,33 +272,37 @@ export default function HistoryPage() {
 
   return (
     <div className="min-h-screen bg-[#f1f6fd] text-foreground">
-      <header className="border-b border-slate-200/70 bg-white/70 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
-          <Link
-            to="/"
-            className="flex items-center gap-2 text-lg font-bold text-slate-900"
-          >
-            <Plane className="size-6 text-blue-600" />
-            Travel Planning Agent
-          </Link>
-          <Button asChild variant="outline" size="sm" className="rounded-full">
-            <Link to="/">
-              <RotateCcw className="size-4" />
-              Plan a trip
-            </Link>
-          </Button>
-        </div>
-      </header>
-
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6">
-        <div className="flex flex-col gap-1">
-          <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-            <History className="size-6 text-blue-600" />
-            My trips
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Your saved travel plans for this browser, newest first.
-          </p>
+        <Button
+          asChild
+          variant="ghost"
+          size="sm"
+          className="-ml-2 w-fit rounded-full text-muted-foreground"
+        >
+          <Link to="/">
+            <ArrowLeft className="size-4" />
+            Back
+          </Link>
+        </Button>
+
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+              <History className="size-6 text-blue-600" />
+              My trips
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              Your saved travel plans for this browser, newest first.
+            </p>
+          </div>
+          {hasTrips ? (
+            <Button asChild variant="outline" size="sm" className="rounded-full">
+              <Link to="/">
+                <RotateCcw className="size-4" />
+                Plan a trip
+              </Link>
+            </Button>
+          ) : null}
         </div>
 
         {error ? (
