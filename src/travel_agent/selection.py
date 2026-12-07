@@ -117,7 +117,7 @@ def select_transport_options(
 
     After the flight is chosen, the returned hotels are additionally grouped by
     the remaining budget (``total_budget`` minus the selected round-trip flight
-    price): up to 3 within budget, up to 2 at most 30% above budget and up to 2
+    price): up to 6 within budget, up to 3 at most 30% above budget and up to 3
     more than 30% above budget. This happens only when that remaining budget is
     known and comparable to the hotel prices; otherwise all hotels are shown
     best-first. The selected hotel is always included and kept first. Nightly

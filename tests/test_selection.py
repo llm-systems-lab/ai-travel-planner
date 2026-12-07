@@ -7,7 +7,11 @@ import pytest
 
 from travel_agent.flights import flight_quality_scores
 from travel_agent.graph import nodes
-from travel_agent.hotels import group_hotels_by_budget
+from travel_agent.hotels import (
+    MAX_HOTELS,
+    MAX_HOTELS_WITHIN_BUDGET,
+    group_hotels_by_budget,
+)
 from travel_agent.schemas import FlightOption, HotelOption, TravelRequest
 from travel_agent.selection import select_transport_options
 
@@ -568,9 +572,9 @@ def test_fallback_uses_total_price_not_nightly_price() -> None:
 
 def test_group_hotels_by_budget_caps_each_tier() -> None:
     hotels = (
-        [make_hotel(name=f"Within {index}", price_total="100") for index in range(4)]
-        + [make_hotel(name=f"Near {index}", price_total="120") for index in range(3)]
-        + [make_hotel(name=f"Over {index}", price_total="500") for index in range(3)]
+        [make_hotel(name=f"Within {index}", price_total="100") for index in range(7)]
+        + [make_hotel(name=f"Near {index}", price_total="120") for index in range(4)]
+        + [make_hotel(name=f"Over {index}", price_total="500") for index in range(4)]
     )
 
     groups = group_hotels_by_budget(hotels, Decimal("100"), "EUR")
@@ -579,10 +583,21 @@ def test_group_hotels_by_budget_caps_each_tier() -> None:
         "Within 0",
         "Within 1",
         "Within 2",
+        "Within 3",
+        "Within 4",
+        "Within 5",
     ]
-    assert [hotel.name for hotel in groups["near_budget"]] == ["Near 0", "Near 1"]
-    assert [hotel.name for hotel in groups["over_budget"]] == ["Over 0", "Over 1"]
-    assert sum(len(tier) for tier in groups.values()) == 7
+    assert [hotel.name for hotel in groups["near_budget"]] == [
+        "Near 0",
+        "Near 1",
+        "Near 2",
+    ]
+    assert [hotel.name for hotel in groups["over_budget"]] == [
+        "Over 0",
+        "Over 1",
+        "Over 2",
+    ]
+    assert sum(len(tier) for tier in groups.values()) == 12
 
 
 def test_group_hotels_by_budget_hides_empty_tiers() -> None:
@@ -613,7 +628,7 @@ def test_group_hotels_by_budget_deduplicates_across_tiers() -> None:
     assert [item.name for item in groups["within_budget"]] == ["Dup"]
 
 
-def test_select_transport_options_returns_at_most_seven_hotels() -> None:
+def test_select_transport_options_caps_returned_hotels() -> None:
     flight = round_trip("200")
     hotels = [
         make_hotel(
@@ -621,14 +636,17 @@ def test_select_transport_options_returns_at_most_seven_hotels() -> None:
             price_total=str(50 + index * 20),
             rating=float(index % 5),
         )
-        for index in range(12)
+        for index in range(20)
     ]
 
     selection = select_transport_options(
         [flight], hotels, make_request(total_budget=1000.0)
     )
 
-    assert len(selection.hotels) <= 7
+    # Remaining budget is 800, so every hotel is within budget; the within tier
+    # is capped, and the overall list never exceeds MAX_HOTELS.
+    assert len(selection.hotels) == MAX_HOTELS_WITHIN_BUDGET
+    assert len(selection.hotels) <= MAX_HOTELS
     assert len({id(hotel) for hotel in selection.hotels}) == len(selection.hotels)
     assert selection.selected_hotel in selection.hotels
 

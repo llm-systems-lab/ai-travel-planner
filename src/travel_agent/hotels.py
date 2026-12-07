@@ -21,13 +21,13 @@ from travel_agent.schemas import (
     normalize_currency_code,
 )
 
-MAX_HOTELS = 7
+MAX_HOTELS = 12
 
 # Budget tiers used when a remaining hotel budget is known. Each tier is capped
-# so the returned selection stays small (3 + 2 + 2 = at most 7 hotels).
-MAX_HOTELS_WITHIN_BUDGET = 3
-MAX_HOTELS_NEAR_BUDGET = 2
-MAX_HOTELS_OVER_BUDGET = 2
+# so a reasonable set of options is returned (6 + 3 + 3 = at most 12 hotels).
+MAX_HOTELS_WITHIN_BUDGET = 6
+MAX_HOTELS_NEAR_BUDGET = 3
+MAX_HOTELS_OVER_BUDGET = 3
 # "Up to 30% above budget" boundary: a hotel is in the near tier when its total
 # stay price is at most this multiple of the remaining budget.
 NEAR_BUDGET_MULTIPLIER = Decimal("1.30")
@@ -486,9 +486,9 @@ def group_hotels_by_budget(
     amount in another currency or a missing total is never compared to the
     budget. Tiers are:
 
-    * ``within_budget`` - total price at or below ``budget`` (up to 3);
-    * ``near_budget`` - at most 30% above ``budget`` (up to 2);
-    * ``over_budget`` - more than 30% above ``budget`` (up to 2).
+    * ``within_budget`` - total price at or below ``budget`` (up to 6);
+    * ``near_budget`` - at most 30% above ``budget`` (up to 3);
+    * ``over_budget`` - more than 30% above ``budget`` (up to 3).
 
     A hotel appears in at most one tier (duplicates across tiers are removed),
     and empty tiers are omitted from the returned mapping.

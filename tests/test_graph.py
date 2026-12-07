@@ -804,7 +804,7 @@ async def test_rank_hotels_node_limits_and_orders() -> None:
             price_per_night=Decimal(100 + index),
             rating=4.0,
         )
-        for index in range(8)
+        for index in range(MAX_HOTELS + 3)
     ]
 
     result = await nodes.rank_hotels(state)

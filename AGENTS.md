@@ -112,8 +112,8 @@ Python validates the id/budget and reorders the chosen pair to the front. On any
 quality selection is used, so the **budget ceiling is always enforced**. Selection is not
 retried on rate limits.
 
-Returned `hotel_options` are grouped by remaining budget: ≤3 within budget, ≤2 within 30%
-above it, ≤2 further above it (at most 7 total); empty groups are omitted, duplicates are
+Returned `hotel_options` are grouped by remaining budget: ≤6 within budget, ≤3 within 30%
+above it, ≤3 further above it (at most 12 total); empty groups are omitted, duplicates are
 collapsed, and the selected hotel is always included and listed first.
 
 ## Directory structure
