@@ -2,8 +2,9 @@
 
 React + TypeScript + Vite + Tailwind CSS frontend for the AI Travel Planner backend.
 
-This is a **Phase 1 (project setup)** scaffold only: it runs and builds, but no
-application features are implemented yet. See `FRONTEND_SPEC.md` for the full plan.
+It implements the trip-planning flow (city autocomplete, the trip form, live
+progress and a results page for flights, hotels, weather, places and the daily
+itinerary), plus an offline mock mode. See `FRONTEND_SPEC.md` for design details.
 
 ## Requirements
 
@@ -15,7 +16,7 @@ application features are implemented yet. See `FRONTEND_SPEC.md` for the full pl
 ```bash
 cd frontend
 npm install
-cp .env.example .env   # set VITE_API_BASE_URL for later phases
+cp .env.example .env   # set VITE_API_BASE_URL and, optionally, PUBLIC_GOOGLE_MAPS_API_KEY
 ```
 
 ## Run locally
@@ -39,10 +40,12 @@ Build output directory: `dist/`.
 
 | Variable | Purpose |
 |---|---|
-| `VITE_API_BASE_URL` | Base URL of the deployed backend (used from Phase 2 onward) |
+| `VITE_API_BASE_URL` | Base URL of the deployed backend |
 | `VITE_USE_MOCKS` | `true` to serve the API from local mock fixtures instead of the backend |
+| `PUBLIC_GOOGLE_MAPS_API_KEY` | Public Google Maps browser key for the place-dialog static map |
 
-Do not commit real secrets; only `VITE_*` values are exposed to the browser bundle.
+`VITE_*` and `PUBLIC_*` values are exposed to the browser bundle (see `envPrefix`
+in `vite.config.ts`); never put real secrets in the frontend env.
 
 ## Mock mode (offline success flow)
 
@@ -66,9 +69,8 @@ remove/`false` `VITE_USE_MOCKS`.
 
 The place-details dialog shows a simple, non-interactive Google static map with
 a marker when the place has verified coordinates. It uses the public browser key
-`PUBLIC_GOOGLE_MAPS_API_KEY` from the repo-root `.env`, which `vite.config.ts`
-exposes to the client (or supply it as the `PUBLIC_GOOGLE_MAPS_API_KEY` build
-env var on the host).
+`PUBLIC_GOOGLE_MAPS_API_KEY` from the frontend env (e.g. `frontend/.env`),
+exposed to the client by `vite.config.ts`'s `envPrefix`.
 
 Enable **Maps Static API** for that key's Google Cloud project; otherwise the
 image fails to load and the dialog shows a short "Map preview is unavailable."
