@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.responses import StreamingResponse
 
+from travel_agent.api.auth import require_access_token
 from travel_agent.api.streaming import stream_progress
 from travel_agent.graph import graph as compiled_graph
 from travel_agent.integrations.geoapify import (
@@ -25,7 +26,11 @@ from travel_agent.tracing import run_config
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1", tags=["trips"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["trips"],
+    dependencies=[Depends(require_access_token)],
+)
 
 PLANNING_FAILED_DETAIL = "Travel planning failed. Please try again later."
 PLACE_DETAILS_FAILED_DETAIL = "Place details are unavailable. Please try again later."

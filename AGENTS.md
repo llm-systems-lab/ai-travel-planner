@@ -28,6 +28,7 @@ Scope boundaries:
 | Python 3.13 (`requires-python = ">=3.13"`) | Language and runtime |
 | uv | Dependency/environment management (`uv.lock` is committed) |
 | FastAPI + Uvicorn | REST API and ASGI server |
+| PyJWT | Signed 24-hour access tokens for shared-password API access |
 | Pydantic v2 / pydantic-settings | Domain models, validation, configuration |
 | LangChain (`langchain[mcp]`) | LLM agents and MCP integration |
 | LangGraph | Workflow orchestration |
@@ -121,7 +122,7 @@ collapsed, and the selected hotel is always included and listed first.
 ```text
 src/travel_agent/
     agents/            transport.py, destination.py, itinerary.py, selection.py
-    api/               routes.py (REST), streaming.py (SSE)
+    api/               routes.py (REST), streaming.py (SSE), auth.py (access tokens)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
     integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
     mcp_client/        client.py  (async stdio MCP client)
@@ -151,6 +152,7 @@ project or over-fragment modules without a concrete reason.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Liveness probe → `{"status": "ok"}` |
+| `POST` | `/api/v1/auth/access` | Exchange the shared password for a signed 24h Bearer JWT |
 | `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` → `TravelPlan` |
 | `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
 | `GET` | `/api/v1/places/cities` | City/town autocomplete via Geoapify → list of city suggestions |
@@ -170,8 +172,15 @@ project or over-fragment modules without a concrete reason.
   roughly every 15s. Stages: `initializing`, `transport`, `destination`,
   `hotel_selection`, `itinerary`, `finalizing`, `notification`.
 - CORS: origins from `CORS_ALLOW_ORIGINS` (comma-separated; default
-  `http://localhost:5173`); methods `GET, POST, OPTIONS`; header `Content-Type`;
-  credentials disabled.
+  `http://localhost:5173`); methods `GET, POST, OPTIONS`; headers `Content-Type`,
+  `Authorization` (needed for the Bearer token); credentials disabled.
+- Access control: every `/api/v1` endpoint except `POST /api/v1/auth/access`
+  requires `Authorization: Bearer <token>`. Callers exchange `APP_ACCESS_PASSWORD`
+  at that endpoint for a 24-hour JWT signed with `APP_ACCESS_TOKEN_SECRET` (HS256);
+  the password is compared in constant time. Missing, invalid, or expired tokens and
+  invalid passwords → `401` (with `WWW-Authenticate: Bearer`); `/health` and the
+  access endpoint stay public. The scheme is stateless — no users, sessions, or
+  database — and the secret is never hardcoded (`api/auth.py`).
 
 ### `TravelRequest` fields
 
@@ -233,6 +242,8 @@ truth for names. Never commit `.env` or secrets.
 | `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token (server-side only) |
 | `TELEGRAM_CHAT_ID` | No | Default chat for scripts/server runs only; **not** an API fallback |
 | `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins (default `http://localhost:5173`) |
+| `APP_ACCESS_PASSWORD` | Yes | Shared password exchanged for an access token at `POST /api/v1/auth/access` |
+| `APP_ACCESS_TOKEN_SECRET` | Yes | Server-side secret signing the 24h access JWT (never expose or commit) |
 | `LANGSMITH_TRACING` | No | Enable LangSmith tracing (`true`/`false`) |
 | `LANGSMITH_API_KEY` | No | LangSmith key (when tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project (when tracing) |

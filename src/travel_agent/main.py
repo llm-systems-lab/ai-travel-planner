@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from travel_agent.api.auth import router as auth_router
 from travel_agent.api.routes import router as trips_router
 from travel_agent.config import get_settings
 
@@ -51,10 +52,11 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
     allow_credentials=False,
 )
 
+app.include_router(auth_router)
 app.include_router(trips_router)
 
 

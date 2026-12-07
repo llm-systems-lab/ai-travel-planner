@@ -49,3 +49,21 @@ def test_cors_preflight_allows_the_stream_endpoint() -> None:
 
     assert response.status_code in (200, 204)
     assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_cors_preflight_allows_the_authorization_header() -> None:
+    origin = _configured_origins()[0]
+
+    response = client.options(
+        "/api/v1/trips",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        },
+    )
+
+    assert response.status_code in (200, 204)
+    allowed = response.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allowed
+    assert "content-type" in allowed
