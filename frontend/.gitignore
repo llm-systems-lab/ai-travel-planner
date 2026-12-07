@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 
+# Vite dependency pre-bundle cache (generated)
+.vite/
+
 # Local environment files
 .env
 .env.*
