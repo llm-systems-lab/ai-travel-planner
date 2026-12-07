@@ -1,7 +1,14 @@
 import type { TravelPlan, TravelRequest } from '../types/api'
 
-import { ApiError, ApiNetworkError, apiBaseUrl, errorFromResponse } from './client'
+import {
+  ApiError,
+  ApiNetworkError,
+  apiBaseUrl,
+  errorFromResponse,
+  throwIfUnauthorized,
+} from './client'
 import { mockStreamTrip, mocksEnabled } from './mock'
+import { authHeaders } from './token'
 
 /**
  * Stages the backend emits progress for, in canonical order. ``transport`` and
@@ -89,14 +96,17 @@ export async function streamTrip(
   }
 
   const { onProgress, signal } = options
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  }
+  Object.assign(headers, authHeaders())
+
   let response: Response
   try {
     response = await fetch(`${baseUrl}/api/v1/trips/stream`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
+      headers,
       body: JSON.stringify(request),
       signal,
     })
@@ -106,6 +116,7 @@ export async function streamTrip(
   }
 
   if (!response.ok) {
+    throwIfUnauthorized(response.status)
     const text = await response.text().catch(() => '')
     throw errorFromResponse(response.status, text)
   }

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 
 import App from './App'
+import { AuthProvider } from './state/authStore'
 import { TripProvider } from './state/tripStore'
 import './index.css'
 
@@ -15,9 +16,11 @@ if (!rootElement) {
 createRoot(rootElement).render(
   <StrictMode>
     <BrowserRouter>
-      <TripProvider>
-        <App />
-      </TripProvider>
+      <AuthProvider>
+        <TripProvider>
+          <App />
+        </TripProvider>
+      </AuthProvider>
     </BrowserRouter>
   </StrictMode>,
 )

@@ -1,6 +1,7 @@
 import type { ValidationErrorResponse, ValidationIssue } from '../types/api'
 
 import { mockApiRequest, mocksEnabled } from './mock'
+import { authHeaders, handleUnauthorized } from './token'
 
 /**
  * Generous default timeout: the backend runs the whole agent synchronously and
@@ -70,11 +71,32 @@ export class ApiValidationError extends ApiError {
   }
 }
 
+/**
+ * The backend rejected the request with HTTP 401 (missing/expired token, or an
+ * invalid password on the access endpoint). For authenticated requests the
+ * stored token is cleared and the app is notified to return to the access page.
+ */
+export class ApiUnauthorizedError extends ApiError {
+  constructor(
+    message = 'Your access session has expired. Please unlock again.',
+  ) {
+    super(message, { status: 401 })
+    this.name = 'ApiUnauthorizedError'
+  }
+}
+
 interface RequestOptions {
   method?: 'GET' | 'POST'
   body?: unknown
   timeoutMs?: number
   signal?: AbortSignal
+  /**
+   * Whether this request needs the Bearer token. When true (default) the stored
+   * access token is attached and a 401 clears it and redirects to the access
+   * page. Set false for the public access endpoint so its 401 means
+   * "incorrect password" instead of "session expired".
+   */
+  auth?: boolean
 }
 
 function safeJson(text: string): unknown {
@@ -114,6 +136,21 @@ export function errorFromResponse(status: number, text: string): ApiError {
   })
 }
 
+/**
+ * Translate an HTTP 401 into an `ApiUnauthorizedError`, clearing the stored
+ * token and notifying the app so the route guard returns to the access page.
+ * When `auth` is false (the public access endpoint) the credential is left
+ * intact. No-op for any other status. Shared by both transports.
+ */
+export function throwIfUnauthorized(
+  status: number,
+  options: { auth?: boolean } = {},
+): void {
+  if (status !== 401) return
+  if (options.auth ?? true) handleUnauthorized()
+  throw new ApiUnauthorizedError()
+}
+
 /** Perform a JSON request against the backend and normalize its errors. */
 export async function apiRequest<T>(
   path: string,
@@ -129,17 +166,22 @@ export async function apiRequest<T>(
     )
   }
 
-  const { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = options
+  const { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS, signal, auth = true } =
+    options
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   const forwardAbort = () => controller.abort()
   signal?.addEventListener('abort', forwardAbort)
 
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (auth) Object.assign(headers, authHeaders())
+
   let response: Response
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
     })
@@ -151,6 +193,8 @@ export async function apiRequest<T>(
     clearTimeout(timer)
     signal?.removeEventListener('abort', forwardAbort)
   }
+
+  throwIfUnauthorized(response.status, { auth })
 
   const text = await response.text()
   const data = text ? safeJson(text) : null

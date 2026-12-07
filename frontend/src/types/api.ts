@@ -6,6 +6,20 @@ export type TravelPace = 'relaxed' | 'moderate' | 'packed'
 export type MealPeriod = 'breakfast' | 'lunch' | 'dinner'
 
 /**
+ * Request/response for `POST /api/v1/auth/access`, which exchanges the shared
+ * access password for a short-lived Bearer JWT (`expires_in` is in seconds).
+ */
+export interface AccessTokenRequest {
+  password: string
+}
+
+export interface AccessTokenResponse {
+  access_token: string
+  token_type: string
+  expires_in: number
+}
+
+/**
  * Request body for `POST /api/v1/trips`.
  *
  * `telegram_chat_id` is optional; when set, the backend also delivers the

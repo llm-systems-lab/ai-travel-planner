@@ -19,7 +19,8 @@ import type { StreamTripOptions, TripProgressEvent } from './stream'
  * resolve from the fixtures below instead of the real backend.
  *
  * Resolution order (first match wins):
- * 1. Runtime override: `?mock=1` / `?mock=0` in the URL, or the
+ * 1. Runtime override: `?mock=1` / `?mock=0` in the URL (remembered for the tab
+ *    in sessionStorage, so SPA navigation keeps honouring it), or the
  *    `mock-api` localStorage key (`"true"`/`"false"`) — no server restart needed.
  * 2. `VITE_USE_MOCKS`: `true` forces mocks on.
  * 3. Otherwise mocks are off (real backend).
@@ -31,13 +32,26 @@ export function mocksEnabled(): boolean {
   return import.meta.env.VITE_USE_MOCKS === 'true'
 }
 
+const MOCK_STORAGE_KEY = 'mock-api'
+
 function runtimeOverride(): boolean | null {
   if (typeof window === 'undefined') return null
   try {
     const query = new URLSearchParams(window.location.search).get('mock')
-    if (query === '1' || query === 'true') return true
-    if (query === '0' || query === 'false') return false
-    const stored = window.localStorage.getItem('mock-api')
+    if (query === '1' || query === 'true') {
+      // Remember the URL choice for the tab: client-side navigation drops the
+      // query string, and the access guard must keep honouring mock mode.
+      window.sessionStorage.setItem(MOCK_STORAGE_KEY, 'true')
+      return true
+    }
+    if (query === '0' || query === 'false') {
+      window.sessionStorage.setItem(MOCK_STORAGE_KEY, 'false')
+      return false
+    }
+    const session = window.sessionStorage.getItem(MOCK_STORAGE_KEY)
+    if (session === 'true') return true
+    if (session === 'false') return false
+    const stored = window.localStorage.getItem(MOCK_STORAGE_KEY)
     if (stored === 'true') return true
     if (stored === 'false') return false
   } catch {

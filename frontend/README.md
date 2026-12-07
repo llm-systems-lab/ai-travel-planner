@@ -58,12 +58,28 @@ Enable it explicitly (first match wins):
 
 | Control | Effect |
 |---|---|
-| `?mock=1` / `?mock=0` in the URL | Force on/off for this session (no restart) |
+| `?mock=1` / `?mock=0` in the URL | Force on/off for this tab (remembered across navigation; no restart) |
 | `localStorage.setItem('mock-api', 'true'/'false')` | Force on/off |
 | `VITE_USE_MOCKS=true` in `.env.local` | Force on (restart dev server) |
 
-To go back to real data, use `?mock=0`, `localStorage.removeItem('mock-api')`, or
-remove/`false` `VITE_USE_MOCKS`.
+To go back to real data, use `?mock=0` (remembered for the tab), or clear the
+`mock-api` sessionStorage/localStorage keys and remove/`false` `VITE_USE_MOCKS`.
+
+## Access password
+
+The backend is protected by a shared access password. When the browser holds no
+valid token, the app shows an access page (`/access`); entering the password
+exchanges it for a 24-hour Bearer JWT at `POST /api/v1/auth/access`.
+
+- The token is stored in `sessionStorage`, so it survives a refresh but is
+  cleared when the tab/session is closed (the password is required again).
+- Every backend request (trip generation, city autocomplete, place details)
+  carries `Authorization: Bearer <token>`.
+- A `401` clears the stored token and returns the user to the access page,
+  remembering the page they were on.
+- The shared password is never stored in the frontend bundle or environment;
+  only the short-lived token is kept client-side.
+- Mock mode bypasses the access page, since it never calls the backend.
 
 ## Place map (Google Static Maps)
 

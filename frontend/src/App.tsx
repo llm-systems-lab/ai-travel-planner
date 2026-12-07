@@ -24,6 +24,8 @@ import heroImage from "@/assets/santorini-sunset.png";
 
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 
+import AccessPage from "./features/access/AccessPage";
+import RequireAccess from "./features/access/RequireAccess";
 import NoResultsState from "./features/results/NoResultsState";
 import TripResults from "./features/results/TripResults";
 import TripForm from "./features/trip/TripForm";
@@ -247,8 +249,11 @@ function ResultsPage() {
 function App() {
   return (
     <Routes>
-      <Route path="/" element={<HomePage />} />
-      <Route path="/results" element={<ResultsPage />} />
+      <Route element={<RequireAccess />}>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/results" element={<ResultsPage />} />
+      </Route>
+      <Route path="/access" element={<AccessPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
