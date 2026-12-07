@@ -3,6 +3,7 @@
 import asyncio
 import json
 from typing import Any
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from travel_agent.api import streaming
 from travel_agent.api.routes import get_graph
 from travel_agent.api.streaming import stream_progress
+from travel_agent.db.dependencies import get_trip_repository
 from travel_agent.main import app
 from travel_agent.schemas import TravelPlan, TravelRequest
 
@@ -275,6 +277,45 @@ def test_stream_calls_workflow_once(client: TestClient) -> None:
     client.post("/api/v1/trips/stream", json=request_payload())
 
     assert fake.calls == 1
+
+
+class RecordingRepository:
+    """Captures ``create`` calls without touching a database."""
+
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+
+    async def create(self, **kwargs: Any) -> None:
+        self.created.append(kwargs)
+
+
+def test_stream_persists_exactly_one_trip_on_success(client: TestClient) -> None:
+    fake = FakeStreamingGraph(happy_path_events(make_plan()))
+    app.dependency_overrides[get_graph] = lambda: fake
+    repository = RecordingRepository()
+    app.dependency_overrides[get_trip_repository] = lambda: repository
+
+    response = client.post("/api/v1/trips/stream", json=request_payload())
+
+    assert response.status_code == 200
+    assert parse_sse(response.text)[-1][0] == "completed"
+    assert len(repository.created) == 1
+    saved = repository.created[0]
+    assert saved["client_id"] == UUID("11111111-1111-1111-1111-111111111111")
+    assert saved["origin"] == "Warsaw, Poland"
+    assert saved["destination"] == "London, United Kingdom"
+
+
+def test_stream_does_not_persist_without_a_usable_plan(client: TestClient) -> None:
+    fake = FakeStreamingGraph([root_end({"status": "failed"})])
+    app.dependency_overrides[get_graph] = lambda: fake
+    repository = RecordingRepository()
+    app.dependency_overrides[get_trip_repository] = lambda: repository
+
+    response = client.post("/api/v1/trips/stream", json=request_payload())
+
+    assert parse_sse(response.text)[-1][0] == "error"
+    assert repository.created == []
 
 
 def test_stream_passes_run_type_metadata(client: TestClient) -> None:
