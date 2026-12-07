@@ -104,7 +104,7 @@ export default function BudgetSummary({
 
   return (
     <div className="sticky top-0 z-30">
-      <div className="rounded-2xl border border-slate-200/70 bg-white/95 p-3 shadow-lg shadow-slate-900/5 ring-1 ring-slate-200/70 backdrop-blur sm:p-4">
+      <div className="rounded-3xl border-0 bg-white p-5 shadow-lg shadow-slate-900/5 ring-1 ring-slate-200/70 sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <div className="flex flex-col">
             <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">

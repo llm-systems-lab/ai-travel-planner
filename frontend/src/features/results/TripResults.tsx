@@ -114,7 +114,7 @@ export default function TripResults({
           </>
         )}
 
-        <DailyItinerary days={plan.itinerary} currency={plan.currency} />
+        <DailyItinerary days={plan.itinerary} />
         <PlacesGrid places={plan.places} />
         <TripNotes notes={plan.notes} />
       </main>

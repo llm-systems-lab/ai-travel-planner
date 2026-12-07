@@ -1,6 +1,7 @@
 import type { TravelPlan, TravelRequest } from '../types/api'
 
 import { ApiError, ApiNetworkError, apiBaseUrl, errorFromResponse } from './client'
+import { mockStreamTrip, mocksEnabled } from './mock'
 
 /**
  * Stages the backend emits progress for, in canonical order. ``transport`` and
@@ -76,6 +77,10 @@ export async function streamTrip(
   request: TravelRequest,
   options: StreamTripOptions = {},
 ): Promise<TravelPlan> {
+  if (mocksEnabled()) {
+    return mockStreamTrip(request, options)
+  }
+
   const baseUrl = apiBaseUrl()
   if (!baseUrl) {
     throw new ApiError(

@@ -1,22 +1,28 @@
 import { CalendarDays } from 'lucide-react'
 
-import type { ItineraryDay } from '../../types/api'
+import type { ItineraryActivity, ItineraryDay } from '../../types/api'
 
 import SectionCard from './SectionCard'
-import {
-  formatDate,
-  formatDuration,
-  formatMoney,
-  formatTime,
-} from './format'
+import { formatDate, formatTime } from './format'
 
-export default function DailyItinerary({
-  days,
-  currency,
-}: {
-  days: ItineraryDay[]
-  currency: string
-}) {
+/**
+ * Walk leg to reach an activity, mirroring the backend's Telegram note
+ * ("↳ 7 min · 0.6 km walk"). Returns null when the leg was not calculated
+ * (e.g. the first activity of a day).
+ */
+function walkLeg(activity: ItineraryActivity): string | null {
+  const parts: string[] = []
+  if (activity.travel_duration_minutes !== null) {
+    parts.push(`${activity.travel_duration_minutes} min`)
+  }
+  if (activity.travel_distance_km !== null) {
+    parts.push(`${activity.travel_distance_km.toFixed(1)} km`)
+  }
+  if (parts.length === 0) return null
+  return `${parts.join(' · ')} walk`
+}
+
+export default function DailyItinerary({ days }: { days: ItineraryDay[] }) {
   if (days.length === 0) return null
 
   return (
@@ -40,11 +46,9 @@ export default function DailyItinerary({
                 {day.activities.map((activity, index) => {
                   const time = formatTime(activity.time)
                   const endTime = formatTime(activity.end_time)
-                  const duration = formatDuration(activity.duration_minutes)
-                  const cost = formatMoney(
-                    activity.estimated_cost,
-                    activity.currency ?? currency,
-                  )
+                  // The first activity of the day is where you start, so there
+                  // is no walk leg to it.
+                  const walk = index === 0 ? null : walkLeg(activity)
                   return (
                     <li
                       key={`${activity.name}-${index}`}
@@ -74,14 +78,10 @@ export default function DailyItinerary({
                           {activity.description}
                         </p>
                       ) : null}
-                      {duration || activity.location || cost ? (
-                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                          {duration ? <span>{duration}</span> : null}
-                          {activity.location ? (
-                            <span>{activity.location}</span>
-                          ) : null}
-                          {cost ? <span>{cost}</span> : null}
-                        </div>
+                      {walk ? (
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          ↳ {walk}
+                        </p>
                       ) : null}
                     </li>
                   )
