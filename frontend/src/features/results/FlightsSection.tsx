@@ -134,7 +134,7 @@ export default function FlightsSection({
                     variant={selected ? 'default' : 'outline'}
                     aria-pressed={selected}
                     onClick={() => onSelect(index)}
-                    className="rounded-full"
+                    className="min-w-[4.75rem] justify-center rounded-full"
                   >
                     {selected ? (
                       <>

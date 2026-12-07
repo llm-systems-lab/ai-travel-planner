@@ -168,13 +168,23 @@ function PlaceDetailsContent({ details }: { details: PlaceDetailView }) {
             }
           />
         ) : null}
-        {categories.length > 0 ? (
-          <DetailRow
-            label="Categories"
-            value={categories.map(humanizeCategory).join(', ')}
-          />
-        ) : null}
       </dl>
+
+      {categories.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            Categories
+          </span>
+          {categories.map((category) => (
+            <span
+              key={category}
+              className="rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground"
+            >
+              {humanizeCategory(category)}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       {website || wikipedia ? (
         <div className="flex flex-wrap gap-4">
@@ -249,7 +259,7 @@ export default function PlaceDetailsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="h-[min(85vh,535px)] grid-rows-[auto_1fr] gap-4 overflow-hidden sm:max-w-lg">
+      <DialogContent className="min-h-[min(85vh,535px)] max-h-[85vh] grid-rows-[auto_1fr] gap-4 overflow-hidden sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{place?.name ?? 'Place details'}</DialogTitle>
           <DialogDescription>

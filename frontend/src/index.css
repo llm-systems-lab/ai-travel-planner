@@ -136,6 +136,18 @@ body {
   html {
     @apply font-sans;
   }
+  /* Clickable elements show a hand cursor; disabled ones do not. */
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  a[href],
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
 }
 /* Vivid blue accents for primary actions (matches the design reference). */
 :root {

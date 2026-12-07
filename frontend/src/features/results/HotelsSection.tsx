@@ -50,7 +50,7 @@ function HotelCard({
             variant={selected ? 'default' : 'outline'}
             aria-pressed={selected}
             onClick={onSelect}
-            className="rounded-full"
+            className="min-w-[4.75rem] justify-center rounded-full"
           >
             {selected ? (
               <>
