@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     # browser (local dev by default; add the deployed frontend origin here).
     cors_allow_origins: str = "http://localhost:5173"
 
+    # Shared-password API access. All /api/v1 endpoints except
+    # POST /api/v1/auth/access require a Bearer token obtained with the shared
+    # password. Never hardcode these; the secret signs the JWT.
+    app_access_password: str | None = None
+    app_access_token_secret: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -133,8 +133,8 @@ class FakeGraph:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    test_client = TestClient(app)
+def client(configured_access: Any, auth_headers: dict[str, str]) -> TestClient:
+    test_client = TestClient(app, headers=auth_headers)
     yield test_client
     app.dependency_overrides.clear()
 
