@@ -35,6 +35,7 @@ Scope boundaries:
 | langchain-google-genai | Google Gemini LLM provider |
 | MCP Python SDK (`mcp`) | MCP servers and client |
 | httpx | Async HTTP for external APIs |
+| SQLAlchemy 2.0 (async) + asyncpg + Alembic | PostgreSQL (Neon) persistence for saved trips |
 | LangSmith (optional) | Tracing |
 | pytest / pytest-asyncio | Tests (mocked; no real network) |
 | Ruff | Linting/formatting (`E,F,I,UP,B`, line length 88) |
@@ -125,6 +126,8 @@ src/travel_agent/
     api/               routes.py (REST), streaming.py (SSE), auth.py (access tokens)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
     integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
+    db/                base.py, models.py (Trip), engine.py, repository.py, dependencies.py
+                       (async SQLAlchemy persistence for saved trips)
     mcp_client/        client.py  (async stdio MCP client)
     mcp_servers/       travel_search/, travel_discovery/, travel_conditions/,
                        travel_geography/, travel_notification/
@@ -140,6 +143,7 @@ src/travel_agent/
     itinerary.py       itinerary validation + finalization
 tests/                 unit tests (mocked; no real external API calls)
 scripts/               per-component and end-to-end smoke tests (real API calls)
+alembic/               migrations (env.py + versions/0001_create_trips.py)
 docs/architecture.svg  architecture diagram
 .github/workflows/ci.yml
 ```
@@ -155,6 +159,9 @@ project or over-fragment modules without a concrete reason.
 | `POST` | `/api/v1/auth/access` | Exchange the shared password for a signed 24h Bearer JWT |
 | `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` → `TravelPlan` |
 | `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
+| `GET` | `/api/v1/trips` | List the client's saved trips, newest first |
+| `GET` | `/api/v1/trips/{id}` | Retrieve a saved trip (with its full plan) |
+| `DELETE` | `/api/v1/trips/{id}` | Delete a saved trip |
 | `GET` | `/api/v1/places/cities` | City/town autocomplete via Geoapify → list of city suggestions |
 
 - `POST /api/v1/trips` runs the whole workflow synchronously (tens of seconds to minutes)
@@ -173,7 +180,15 @@ project or over-fragment modules without a concrete reason.
   `hotel_selection`, `itinerary`, `finalizing`, `notification`.
 - CORS: origins from `CORS_ALLOW_ORIGINS` (comma-separated; default
   `http://localhost:5173`); methods `GET, POST, OPTIONS`; headers `Content-Type`,
-  `Authorization` (needed for the Bearer token); credentials disabled.
+  `Authorization` (needed for the Bearer token), `X-Client-ID`; credentials disabled.
+- Persistence: `POST /api/v1/trips` stores the generated plan (JSONB) for the client
+  once planning succeeds; the response is still the `TravelPlan` (unchanged). The client
+  is identified by a required `X-Client-ID` UUID header (also required on the history
+  endpoints), and reads/deletes are always scoped by both trip id and client id, so a
+  missing/other client's trip is `404`. List is newest first. When `DATABASE_URL` is
+  unset, trip history endpoints return `503` (generic `"Trip history is unavailable."`)
+  and planning still works (persistence is skipped). The streaming endpoint is unchanged
+  and does not persist. Apply schema with `uv run alembic upgrade head`.
 - Access control: every `/api/v1` endpoint except `POST /api/v1/auth/access`
   requires `Authorization: Bearer <token>`. Callers exchange `APP_ACCESS_PASSWORD`
   at that endpoint for a 24-hour JWT signed with `APP_ACCESS_TOKEN_SECRET` (HS256);
@@ -244,6 +259,7 @@ truth for names. Never commit `.env` or secrets.
 | `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins (default `http://localhost:5173`) |
 | `APP_ACCESS_PASSWORD` | Yes | Shared password exchanged for an access token at `POST /api/v1/auth/access` |
 | `APP_ACCESS_TOKEN_SECRET` | Yes | Server-side secret signing the 24h access JWT (never expose or commit) |
+| `DATABASE_URL` | No | Neon PostgreSQL DSN (pooled string supported). Enables saved-trip persistence; unset → history endpoints `503` |
 | `LANGSMITH_TRACING` | No | Enable LangSmith tracing (`true`/`false`) |
 | `LANGSMITH_API_KEY` | No | LangSmith key (when tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project (when tracing) |
@@ -254,6 +270,7 @@ truth for names. Never commit `.env` or secrets.
 ```bash
 uv sync                                  # install/update deps from uv.lock
 cp .env.example .env                     # then fill in real values
+uv run alembic upgrade head              # apply DB schema (needs DATABASE_URL)
 uv run uvicorn travel_agent.main:app --reload   # http://127.0.0.1:8000
 ```
 
@@ -267,9 +284,10 @@ uv run python scripts/travel_workflow_smoke_test.py
 
 Deployment (see README "Deploying on Render"): Render Web Service, build with
 `uv sync --frozen`, start `uv run uvicorn travel_agent.main:app --host 0.0.0.0 --port $PORT`,
-health check `/health`. Set `TRACING_RUN_TYPE=prod`. `langgraph-checkpoint-postgres` is
-declared but **not attached** to the graph, so no database is required; PostgreSQL/Neon is
-the planned checkpoint direction, not current behavior.
+health check `/health`. Set `TRACING_RUN_TYPE=prod` and `DATABASE_URL` (Neon) for trip
+history, then apply migrations with `uv run alembic upgrade head`. `langgraph-checkpoint-postgres`
+is declared but **not attached** to the graph, so workflow checkpoints still require no
+database; `DATABASE_URL` is used only for saved-trip persistence.
 
 ## Testing and quality
 
@@ -349,7 +367,8 @@ Parallel multi-writer list fields (`flight_options`, `places`, `notes`, `errors`
 ## Known limitations
 
 - Planning is synchronous and long-running; there is no background job/queue.
-- Workflow state is not persisted (no checkpointer attached).
+- Workflow (LangGraph) state is not persisted (no checkpointer attached); only completed
+  `TravelPlan`s are saved, as rows in the `trips` table when `DATABASE_URL` is configured.
 - Flight search performs one return-flight continuation, so a round-trip search typically
   yields one complete option; outbound-only results are not shown as complete round trips.
 - Free-tier providers (Gemini, SerpApi, Geoapify, OpenRouteService, Render) impose limits;

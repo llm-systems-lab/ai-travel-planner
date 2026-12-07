@@ -265,6 +265,8 @@ cp .env.example .env
 | `OPENROUTESERVICE_API_KEY` | Yes | OpenRouteService key for directions and distance matrices |
 | `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token (server-side only; never exposed to API callers) |
 | `TELEGRAM_CHAT_ID` | No | Default chat ID for server-side/script runs. **Not** used as a fallback for API requests, which must supply `telegram_chat_id` themselves. |
+| `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins allowed to call the API (default `http://localhost:5173`). |
+| `DATABASE_URL` | No | Neon PostgreSQL connection string (pooled string supported; `?sslmode=require`). Enables saved-trip persistence. When unset, planning still works but the trip-history endpoints return `503`. |
 | `LANGSMITH_TRACING` | No | Enables LangSmith tracing (`true`/`false`) |
 | `LANGSMITH_API_KEY` | No | LangSmith API key (when tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project name (when tracing) |
@@ -323,12 +325,20 @@ FastAPI serves interactive documentation automatically:
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - OpenAPI schema: `http://127.0.0.1:8000/openapi.json`
 
-Two routes are available:
+Core routes:
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Liveness probe. Returns `{"status": "ok"}`. |
 | `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` and return a `TravelPlan`. |
+| `GET` | `/api/v1/trips` | List the client's saved trips, newest first. |
+| `GET` | `/api/v1/trips/{id}` | Retrieve a saved trip with its full plan. |
+| `DELETE` | `/api/v1/trips/{id}` | Delete a saved trip. |
+
+Trips are saved for the client identified by the required `X-Client-ID` UUID
+header; reads and deletes are scoped to that client (another client's trip is
+`404`). Persistence requires `DATABASE_URL`; otherwise history returns `503` and
+planning still works.
 
 ### Step by step
 
@@ -557,8 +567,9 @@ Service** configured in the dashboard.
    - **Health Check Path:** `/health`
 4. Add the environment variables from [Configuration](#configuration) in the Render
    dashboard (at minimum `GEMINI_API_KEY`, `SERPAPI_API_KEY`, `GEOAPIFY_API_KEY`,
-   `OPENROUTESERVICE_API_KEY`, `TELEGRAM_BOT_TOKEN`). Set `TRACING_RUN_TYPE=prod`. Do not
-   commit secrets; enter them only in the dashboard.
+   `OPENROUTESERVICE_API_KEY`, `TELEGRAM_BOT_TOKEN`). Set `TRACING_RUN_TYPE=prod` and, for
+   trip history, `DATABASE_URL` (Neon). Do not commit secrets; enter them only in the
+   dashboard.
 5. Choose an instance type. The **free** instance type works but has limitations (see
    [Free-tier limitations](#free-tier-limitations)).
 6. Deploy. Once live, the API and Swagger UI are served over HTTPS:
@@ -569,11 +580,14 @@ Notes:
 - The build command mirrors the CI approach: install `uv`, then install from the committed
   `uv.lock` with `uv sync --frozen`.
 - `$PORT` is provided by Render; the start command binds Uvicorn to it.
-- Render's free instance type has no persistent disk. The application does not require
-  persistence, so this is not a functional problem, but it also means no state survives a
-  restart.
+- Render's free instance type has no persistent disk. Trip history is stored in Neon
+  (`DATABASE_URL`), not on the instance, so nothing relies on local disk; without
+  `DATABASE_URL` planning still works but history is unavailable.
+- Apply the database schema with `uv run alembic upgrade head` (against the Neon
+  `DATABASE_URL`) before using the trip-history endpoints.
 - `langgraph-checkpoint-postgres` is declared as a dependency but is **not** currently
-  attached to the graph, so no database is required to deploy.
+  attached to the graph, so workflow state is not checkpointed; `DATABASE_URL` is used only
+  to persist completed `TravelPlan`s.
 
 ## Testing and linting
 
@@ -628,8 +642,9 @@ Design consequences that follow from these limits (implemented behavior):
 
 - **Planning is synchronous and long-running.** `POST /api/v1/trips` runs the whole
   workflow inside the request; there is no background job, queue, or progress endpoint.
-- **No durability/persistence.** `langgraph-checkpoint-postgres` is a declared dependency,
+- **No workflow durability.** `langgraph-checkpoint-postgres` is a declared dependency,
   but `build_graph()` does not attach a checkpointer, so workflow state is not persisted.
+  Completed `TravelPlan`s are saved to the `trips` table when `DATABASE_URL` is configured.
 - **No booking, payment, or purchasing.** The plan only links to provider pages.
 - **Selection is model-assisted with a deterministic fallback.** The Selection Agent runs
   only when at least two eligible candidates exist and Gemini is available; its choice is

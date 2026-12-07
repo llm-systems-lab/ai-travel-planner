@@ -86,8 +86,18 @@ def test_access_endpoint_is_public(client: TestClient) -> None:
     assert response.json()["detail"] == INVALID_PASSWORD_DETAIL
 
 
-def test_access_endpoint_reports_missing_configuration(client: TestClient) -> None:
-    app.dependency_overrides[get_access_settings] = lambda: Settings(_env_file=None)
+def _unconfigured_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Settings with no access credentials, independent of the developer's .env."""
+    monkeypatch.delenv("APP_ACCESS_PASSWORD", raising=False)
+    monkeypatch.delenv("APP_ACCESS_TOKEN_SECRET", raising=False)
+    return Settings(_env_file=None)
+
+
+def test_access_endpoint_reports_missing_configuration(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _unconfigured_settings(monkeypatch)
+    app.dependency_overrides[get_access_settings] = lambda: settings
 
     response = client.post("/api/v1/auth/access", json={"password": "whatever"})
 
@@ -188,9 +198,10 @@ def test_non_bearer_scheme_is_rejected(client: TestClient) -> None:
 
 
 def test_token_signed_when_unconfigured_reports_server_error(
-    client: TestClient,
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app.dependency_overrides[get_access_settings] = lambda: Settings(_env_file=None)
+    settings = _unconfigured_settings(monkeypatch)
+    app.dependency_overrides[get_access_settings] = lambda: settings
 
     response = client.get("/api/v1/places/cities", headers=_bearer("any-token-value"))
 

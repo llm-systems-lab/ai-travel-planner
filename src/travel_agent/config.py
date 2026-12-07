@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     app_access_password: str | None = None
     app_access_token_secret: str | None = None
 
+    # Persistence (Neon PostgreSQL). Accepts a libpq DSN such as
+    # ``postgresql://user:pass@host/db?sslmode=require`` (Neon's pooled
+    # connection string); it is normalized to the asyncpg driver at runtime.
+    # Backend-only: never expose this to the frontend. When unset, trip
+    # planning still works but trip history is unavailable.
+    database_url: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:
