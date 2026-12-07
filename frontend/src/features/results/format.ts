@@ -111,6 +111,85 @@ export function safeUrl(value: string | null | undefined): string | null {
   }
 }
 
+const IMAGE_SIZE_QUERY_KEYS = new Set([
+  'w',
+  'h',
+  'width',
+  'height',
+  'size',
+  'quality',
+  'q',
+  'fit',
+  'crop',
+  'resize',
+  'dpr',
+])
+
+/** Normalized identity of an image URL with size/quality markers removed. */
+function imageIdentity(rawUrl: string): string {
+  try {
+    const url = new URL(rawUrl)
+    url.hash = ''
+    for (const key of [...url.searchParams.keys()]) {
+      if (IMAGE_SIZE_QUERY_KEYS.has(key.toLowerCase())) {
+        url.searchParams.delete(key)
+      }
+    }
+    // Google/user-content size suffix carried in the path: "...=w1024-h768".
+    url.pathname = url.pathname.replace(/=[^/]*$/, '')
+    // Trailing "-1024x768" / "_1024x768" / "/1024x768" size tokens.
+    url.pathname = url.pathname.replace(/[-_/]\d{2,4}x\d{2,4}(?=\.\w+$|$)/, '')
+    return url.toString()
+  } catch {
+    return rawUrl
+  }
+}
+
+/** Largest pixel dimension implied by a URL's size markers (0 when unknown). */
+function imageSize(rawUrl: string): number {
+  const scores: number[] = []
+  try {
+    const url = new URL(rawUrl)
+    for (const [key, value] of url.searchParams) {
+      if (IMAGE_SIZE_QUERY_KEYS.has(key.toLowerCase())) {
+        const parsed = Number(value)
+        if (Number.isFinite(parsed)) scores.push(parsed)
+      }
+    }
+  } catch {
+    // Fall through to the path/prefix markers below.
+  }
+  for (const match of rawUrl.matchAll(/[=-](?:w|h|s)(\d{2,4})/gi)) {
+    scores.push(Number(match[1]))
+  }
+  for (const match of rawUrl.matchAll(/[-_/](\d{2,4})x(\d{2,4})/g)) {
+    scores.push(Number(match[1]), Number(match[2]))
+  }
+  return scores.length > 0 ? Math.max(...scores) : 0
+}
+
+/**
+ * Collapse the same photo offered at multiple sizes to its highest-quality URL
+ * (e.g. drop a `=w200-h150` thumbnail when the `=w1600-h1600` original exists).
+ * Order is preserved; when no size is encoded, the first occurrence wins.
+ */
+export function dedupeImages(images: string[]): string[] {
+  const best = new Map<string, { url: string; size: number; index: number }>()
+  images.forEach((url, index) => {
+    const key = imageIdentity(url)
+    const size = imageSize(url)
+    const current = best.get(key)
+    if (!current) {
+      best.set(key, { url, size, index })
+    } else if (size > current.size) {
+      best.set(key, { url, size, index: current.index })
+    }
+  })
+  return [...best.values()]
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.url)
+}
+
 /** Map a WMO weather code to a short label and Lucide icon. */
 export function weatherInfo(code: number | null | undefined): {
   label: string

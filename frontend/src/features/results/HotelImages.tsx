@@ -8,7 +8,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-import { safeUrl } from './format'
+import { dedupeImages, safeUrl } from './format'
 
 /**
  * Hotel photo: a cover image that opens a larger gallery in a Dialog.
@@ -26,7 +26,10 @@ export default function HotelImages({
   images: string[]
 }) {
   const candidates = useMemo(
-    () => images.map(safeUrl).filter((url): url is string => url !== null),
+    () =>
+      dedupeImages(
+        images.map(safeUrl).filter((url): url is string => url !== null),
+      ),
     [images],
   )
   const [broken, setBroken] = useState<string[]>([])
