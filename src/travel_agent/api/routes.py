@@ -111,7 +111,39 @@ def _require_repository(repository: TripRepository | None) -> TripRepository:
     return repository
 
 
-def _trip_summary(trip: Trip) -> TripSummary:
+def _destination_coordinates(
+    plan_data: dict[str, Any],
+) -> tuple[float | None, float | None]:
+    """Best-effort destination centre for a map preview.
+
+    Prefers the forecast/geocoding coordinates, then the first verified place.
+    Returns ``(None, None)`` when nothing reliable is available (no fabrication).
+    """
+    weather = plan_data.get("weather")
+    if isinstance(weather, dict):
+        latitude = weather.get("latitude")
+        longitude = weather.get("longitude")
+        if isinstance(latitude, (int, float)) and isinstance(longitude, (int, float)):
+            return float(latitude), float(longitude)
+
+    places = plan_data.get("places")
+    if isinstance(places, list):
+        for place in places:
+            if not isinstance(place, dict) or not place.get("coordinates_verified"):
+                continue
+            latitude = place.get("latitude")
+            longitude = place.get("longitude")
+            if isinstance(latitude, (int, float)) and isinstance(
+                longitude, (int, float)
+            ):
+                return float(latitude), float(longitude)
+    return None, None
+
+
+def _trip_summary(trip: Trip, plan_data: dict[str, Any]) -> TripSummary:
+    request = plan_data.get("request")
+    request = request if isinstance(request, dict) else {}
+    latitude, longitude = _destination_coordinates(plan_data)
     return TripSummary(
         id=trip.id,
         origin=trip.origin,
@@ -119,12 +151,18 @@ def _trip_summary(trip: Trip) -> TripSummary:
         departure_date=trip.departure_date,
         return_date=trip.return_date,
         created_at=trip.created_at,
+        adults=int(request.get("adults", 1)),
+        children_ages=[int(age) for age in request.get("children_ages") or []],
+        estimated_total_cost=plan_data.get("estimated_total_cost"),
+        currency=str(plan_data.get("currency") or "EUR"),
+        destination_latitude=latitude,
+        destination_longitude=longitude,
     )
 
 
 def _trip_record(trip: Trip) -> TripRecord:
     return TripRecord(
-        **_trip_summary(trip).model_dump(),
+        **_trip_summary(trip, trip.plan).model_dump(),
         plan=TravelPlan.model_validate(trip.plan),
     )
 
@@ -202,7 +240,7 @@ async def list_trips(
 ) -> list[TripSummary]:
     """List the client's saved trips, newest first."""
     trips = await _require_repository(repository).list_for_client(client_id)
-    return [_trip_summary(trip) for trip in trips]
+    return [_trip_summary(trip, trip.plan) for trip in trips]
 
 
 @router.get("/trips/{trip_id}", response_model=TripRecord)

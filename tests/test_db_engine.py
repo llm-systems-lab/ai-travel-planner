@@ -27,6 +27,20 @@ def test_normalize_supports_neon_pooled_string() -> None:
     assert connect_args["statement_cache_size"] == 0
 
 
+def test_normalize_preserves_pooler_host_and_supported_params() -> None:
+    url, _ = normalize_database_url(
+        "postgresql://user:pw@ep-cool-pooler.eu-central-1.aws.neon.tech/neondb"
+        "?sslmode=require&target_session_attrs=read-write&channel_binding=require"
+    )
+
+    assert "ep-cool-pooler.eu-central-1.aws.neon.tech" in url
+    assert "/neondb" in url
+    # asyncpg-supported params are preserved; only unsupported ones are dropped.
+    assert "target_session_attrs=read-write" in url
+    assert "channel_binding" not in url
+    assert "sslmode" not in url
+
+
 def test_normalize_enables_ssl_for_neon_without_sslmode() -> None:
     url, connect_args = normalize_database_url(
         "postgresql://user:pw@ep-x.aws.neon.tech/neondb"

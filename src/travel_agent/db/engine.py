@@ -19,9 +19,10 @@ from typing import Any
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-# libpq query parameters asyncpg does not understand; Neon pooler URLs commonly
-# carry ``channel_binding``. Dropping them avoids passing unknown kwargs on.
-_UNSUPPORTED_QUERY_PARAMS = ("channel_binding", "target_session_attrs")
+# Query parameters asyncpg rejects as unknown kwargs. Neon's pooler URL commonly
+# carries ``channel_binding``. Other libpq parameters that asyncpg does accept
+# (e.g. ``target_session_attrs``) are preserved rather than stripped.
+_UNSUPPORTED_QUERY_PARAMS = ("channel_binding",)
 
 
 def _ssl_for_mode(mode: str) -> ssl.SSLContext | None:
