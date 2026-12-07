@@ -10,7 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from travel_agent.schemas import TravelPlan
@@ -125,7 +125,10 @@ async def _dispose(agen: Any, pending: "asyncio.Future[Any] | None") -> None:
 
 
 async def stream_progress(
-    workflow: Any, state: dict[str, Any], config: dict[str, Any]
+    workflow: Any,
+    state: dict[str, Any],
+    config: dict[str, Any],
+    on_completed: Callable[[TravelPlan], Awaitable[None]] | None = None,
 ) -> AsyncIterator[str]:
     """Yield SSE strings for a workflow run: progress, then completed or error.
 
@@ -133,6 +136,10 @@ async def stream_progress(
     execution (including parallel nodes). The underlying stream is always closed
     when the client stops consuming, so a disconnect does not leave the workflow
     running. No retries are performed and no exception details are exposed.
+
+    ``on_completed`` (optional) runs exactly once with the finished plan, before
+    the ``completed`` event is sent, so the plan is stored before the client sees
+    success. A failure in it is logged and never becomes an ``error`` event.
     """
     agen = workflow.astream_events(state, config, version="v2")
     iterator = agen.__aiter__()
@@ -170,6 +177,11 @@ async def stream_progress(
 
     plan = final_state.get("final_plan") if final_state is not None else None
     if isinstance(plan, TravelPlan):
+        if on_completed is not None:
+            try:
+                await on_completed(plan)
+            except Exception:
+                logger.exception("Trip persistence callback failed.")
         yield sse_event("completed", {"plan": plan.model_dump(mode="json")})
     else:
         logger.warning("Trip planning stream finished without a usable plan.")

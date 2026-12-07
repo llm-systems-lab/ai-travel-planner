@@ -281,18 +281,26 @@ async def delete_trip(
 async def stream_trip(
     request: TravelRequest,
     workflow: Annotated[Any, Depends(get_graph)],
+    client_id: ClientId,
+    repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
 ) -> StreamingResponse:
     """Stream trip planning progress as Server-Sent Events.
 
     Accepts the same body as ``POST /api/v1/trips`` and runs the identical
     workflow once, emitting ``progress`` events from real LangGraph node
     lifecycle events, then a ``completed`` event with the flat ``TravelPlan`` (or
-    an ``error`` event on failure). The non-streaming endpoint is unchanged.
+    an ``error`` event on failure). On success the plan is stored once for the
+    client (``X-Client-ID``) when persistence is configured; the non-streaming
+    endpoint is unchanged.
     """
     state = create_initial_state(request)
     config = run_config()
+
+    async def _persist_completed(plan: TravelPlan) -> None:
+        await _persist_trip(repository, client_id, plan)
+
     return StreamingResponse(
-        stream_progress(workflow, state, config),
+        stream_progress(workflow, state, config, on_completed=_persist_completed),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
