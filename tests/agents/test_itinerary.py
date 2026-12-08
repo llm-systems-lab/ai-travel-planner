@@ -1,43 +1,24 @@
-"""Tests for the Itinerary Agent (mocked; no Gemini or MCP calls)."""
+"""Tests for the Itinerary Agent (mocked; no OpenRouter or MCP calls)."""
 
 from typing import Any
 
 import pytest
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain.agents.structured_output import ToolStrategy
 
 from travel_agent.agents import itinerary
 from travel_agent.agents.itinerary import (
     SYSTEM_PROMPT,
     ItineraryResponse,
-    build_gemini_model,
     create_itinerary_agent,
 )
-from travel_agent.config import Settings
 from travel_agent.schemas import ItineraryDay
 
 
-def make_settings(**overrides: Any) -> Settings:
-    base: dict[str, Any] = {
-        "gemini_api_key": "test-key",
-        "gemini_model": "gemini-3.5-flash-lite",
-    }
-    base.update(overrides)
-    return Settings(_env_file=None, **base)
+def test_itinerary_response_uses_tool_strategy() -> None:
+    strategy = itinerary.tool_strategy(ItineraryResponse)
 
-
-def test_build_gemini_model_uses_configured_settings() -> None:
-    model = build_gemini_model(make_settings(gemini_model="gemini-x"))
-
-    assert isinstance(model, ChatGoogleGenerativeAI)
-    assert model.model == "gemini-x"
-
-
-def test_build_gemini_model_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-
-    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
-        build_gemini_model(make_settings(gemini_api_key=None, google_api_key=None))
+    assert isinstance(strategy, ToolStrategy)
+    assert strategy.schema is ItineraryResponse
 
 
 def test_system_prompt_forbids_transit_activities() -> None:
@@ -126,7 +107,7 @@ async def test_create_itinerary_agent_has_no_tools(
         captured["response_format"] = response_format
         return sentinel_agent
 
-    monkeypatch.setattr(itinerary, "build_gemini_model", lambda: sentinel_model)
+    monkeypatch.setattr(itinerary, "build_chat_model", lambda: sentinel_model)
     monkeypatch.setattr(itinerary, "create_agent", fake_create_agent)
 
     agent = await create_itinerary_agent()
@@ -135,4 +116,5 @@ async def test_create_itinerary_agent_has_no_tools(
     assert captured["model"] is sentinel_model
     assert captured["tools"] == []
     assert captured["system_prompt"] == SYSTEM_PROMPT
-    assert captured["response_format"] is ItineraryResponse
+    assert isinstance(captured["response_format"], ToolStrategy)
+    assert captured["response_format"].schema is ItineraryResponse

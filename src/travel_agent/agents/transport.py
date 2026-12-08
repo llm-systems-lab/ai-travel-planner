@@ -16,11 +16,11 @@ from langchain.agents.middleware.types import ModelRequest
 from langchain.mcp import MCPAdapter
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
-from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.model import build_chat_model, tool_strategy
 from travel_agent.agents.prompt_safety import SECURITY_RULES
-from travel_agent.config import Settings, get_settings
+from travel_agent.config import get_settings
 from travel_agent.mcp_servers.env import server_env
 from travel_agent.paths import project_root
 from travel_agent.schemas import FlightOption, HotelOption
@@ -107,24 +107,6 @@ SYSTEM_PROMPT = (
     "- Never claim that a booking has been made; you only present options.\n"
     "- Avoid unnecessary repeated searches for the same request."
 ) + SECURITY_RULES
-
-
-def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:
-    """Create the configured Gemini chat model.
-
-    Construction performs no network request; the model is only contacted when
-    the agent is invoked.
-    """
-    resolved = settings or get_settings()
-    api_key = resolved.gemini_api_key or resolved.google_api_key
-    if not api_key:
-        raise ValueError(
-            "GEMINI_API_KEY is not configured. Set it in the environment or `.env`."
-        )
-    return ChatGoogleGenerativeAI(
-        model=resolved.gemini_model,
-        google_api_key=api_key,
-    )
 
 
 def _server_config(module: str, required_env: dict[str, str | None]) -> dict[str, Any]:
@@ -282,7 +264,7 @@ async def create_transport_agent(
     after the context exits; the adapter stays referenced so the caller can close
     it once the agent has been invoked.
     """
-    model = build_gemini_model()
+    model = build_chat_model()
 
     async with MCPAdapter(build_mcp_config()) as adapter:
         tools = [
@@ -294,7 +276,7 @@ async def create_transport_agent(
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
             middleware=[RequireResearchToolsMiddleware()],
-            response_format=TransportResponse,
+            response_format=tool_strategy(TransportResponse),
         )
 
     return agent, [adapter]

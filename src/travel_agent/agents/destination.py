@@ -11,11 +11,11 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.mcp import MCPAdapter
 from langchain_core.tools import BaseTool
-from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.model import build_chat_model, tool_strategy
 from travel_agent.agents.prompt_safety import SECURITY_RULES
-from travel_agent.config import Settings, get_settings
+from travel_agent.config import get_settings
 from travel_agent.integrations.geoapify import (
     CULTURE_CATEGORY,
     MUSEUM_CATEGORY,
@@ -102,24 +102,6 @@ SYSTEM_PROMPT = (
 ) + SECURITY_RULES
 
 
-def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:
-    """Create the configured Gemini chat model.
-
-    Construction performs no network request; the model is only contacted when
-    the agent is invoked.
-    """
-    resolved = settings or get_settings()
-    api_key = resolved.gemini_api_key or resolved.google_api_key
-    if not api_key:
-        raise ValueError(
-            "GEMINI_API_KEY is not configured. Set it in the environment or `.env`."
-        )
-    return ChatGoogleGenerativeAI(
-        model=resolved.gemini_model,
-        google_api_key=api_key,
-    )
-
-
 def _server_config(
     server_name: str, module: str, required_env: dict[str, str | None]
 ) -> dict[str, Any]:
@@ -198,7 +180,7 @@ async def create_destination_agent() -> tuple[Any, list[MCPAdapter]]:
     built inside their contexts and returned after they exit, with the adapters
     still referenced for the caller to close once the agent has been invoked.
     """
-    model = build_gemini_model()
+    model = build_chat_model()
 
     async with (
         MCPAdapter(build_discovery_mcp_config()) as discovery,
@@ -211,7 +193,7 @@ async def create_destination_agent() -> tuple[Any, list[MCPAdapter]]:
             model,
             tools=tools,
             system_prompt=SYSTEM_PROMPT,
-            response_format=DestinationResponse,
+            response_format=tool_strategy(DestinationResponse),
         )
 
     return agent, [discovery, conditions]

@@ -1,6 +1,6 @@
 """Selection Agent: picks the best flight + hotel combination for the trip.
 
-The agent is a lightweight, tool-less Gemini call. Python builds and filters the
+The agent is a lightweight, tool-less model call. Python builds and filters the
 candidate combinations first, and the agent only returns the chosen
 ``combination_id`` plus a short explanation; prices and options always come from
 Python, so the model can never invent or modify them.
@@ -11,7 +11,7 @@ from typing import Any
 from langchain.agents import create_agent
 from pydantic import BaseModel, Field
 
-from travel_agent.agents.itinerary import build_gemini_model
+from travel_agent.agents.model import build_chat_model, tool_strategy
 from travel_agent.agents.prompt_safety import SECURITY_RULES
 
 
@@ -50,13 +50,13 @@ SYSTEM_PROMPT = (
 def create_selection_agent() -> Any:
     """Create the tool-less Selection Agent returning :class:`SelectionChoice`.
 
-    Reuses the shared Gemini configuration; construction performs no network
+    Reuses the shared OpenRouter configuration; construction performs no network
     request, the model is only contacted when the agent is invoked.
     """
-    model = build_gemini_model()
+    model = build_chat_model()
     return create_agent(
         model,
         tools=[],
         system_prompt=SYSTEM_PROMPT,
-        response_format=SelectionChoice,
+        response_format=tool_strategy(SelectionChoice),
     )

@@ -32,7 +32,7 @@ Scope boundaries:
 | Pydantic v2 / pydantic-settings | Domain models, validation, configuration |
 | LangChain (`langchain[mcp]`) | LLM agents and MCP integration |
 | LangGraph | Workflow orchestration |
-| langchain-google-genai | Google Gemini LLM provider |
+| langchain-openai | OpenRouter (OpenAI-compatible) LLM provider for every agent |
 | MCP Python SDK (`mcp`) | MCP servers and client |
 | httpx | Async HTTP for external APIs |
 | SQLAlchemy 2.0 (async) + asyncpg + Alembic | PostgreSQL (Neon) persistence for saved trips |
@@ -40,12 +40,13 @@ Scope boundaries:
 | pytest / pytest-asyncio | Tests (mocked; no real network) |
 | Ruff | Linting/formatting (`E,F,I,UP,B`, line length 88) |
 
-Do not hardcode the Gemini model; it comes from `GEMINI_MODEL`.
+Do not hardcode the model name; it comes from `OPEN_ROUTER_MODEL`. OpenRouter is the
+single LLM provider for every agent — there is no Gemini or other fallback.
 
 ## Architecture
 
-LangGraph orchestrator + **four Gemini agents** + **five MCP tool servers** + external
-providers. Diagram: `docs/architecture.svg`.
+LangGraph orchestrator + **four OpenRouter-backed agents** + **five MCP tool servers** +
+external providers. Diagram: `docs/architecture.svg`.
 
 ### Agents
 
@@ -56,7 +57,11 @@ providers. Diagram: `docs/architecture.svg`.
 | Itinerary | `agents/itinerary.py` | Day-by-day plan | none (no external tools) |
 | Selection | `agents/selection.py` | Picks a flight + hotel combination from Python-built candidates | none (tool-less) |
 
-Each agent returns validated Pydantic structured output. Raw provider payloads are then
+Each agent returns validated Pydantic structured output. All four agents share a single
+model factory — `agents/model.py` builds one OpenRouter-backed `ChatOpenAI` and wraps each
+Pydantic schema in an explicit LangChain `ToolStrategy`, so structured output is produced
+through tool/function calling (reliable across OpenRouter providers) rather than a
+provider-native `json_schema` format. Raw provider payloads are then
 re-parsed deterministically by `flights.py`, `hotels.py`, `places.py`, `weather.py`,
 `itinerary.py`, and `selection.py`.
 
@@ -129,7 +134,8 @@ first in the existing flat `hotel_options` list.
 
 ```text
 src/travel_agent/
-    agents/            transport.py, destination.py, itinerary.py, selection.py
+    agents/            model.py (shared factory), transport.py, destination.py,
+                       itinerary.py, selection.py
     api/               routes.py (REST), streaming.py (SSE), auth.py (access tokens)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
     integrations/      serpapi/, geoapify/, openrouteservice/, infoplaza/, telegram/
@@ -246,9 +252,10 @@ notification).
 
 ## External services
 
-- **Google Gemini** — LLM for all agents (model from `GEMINI_MODEL`). Free tier is
-  rate-limited; throttling degrades a branch to a partial result with a note rather than
-  failing the whole plan.
+- **OpenRouter** — the single LLM provider for all four agents, via an OpenAI-compatible
+  `ChatOpenAI` client (model from `OPEN_ROUTER_MODEL`, default `z-ai/glm-5.3-flash`). There
+  is no fallback provider. Rate limits/quotas apply; throttling degrades a branch to a
+  partial result with a note rather than failing the whole plan.
 - **SerpApi** — Google Flights and Google Hotels only. Do **not** use it for attractions or
   restaurants. Small monthly free quota; avoid unnecessary requests.
 - **Geoapify** — geocoding, place search (attractions/sights/museums/galleries/restaurants),
@@ -276,8 +283,9 @@ truth for names. Never commit `.env` or secrets.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | Yes | Gemini key (`GOOGLE_API_KEY` accepted as fallback) |
-| `GEMINI_MODEL` | No | Model name (default `gemini-3.5-flash-lite`) |
+| `OPEN_ROUTER_API_KEY` | Yes | OpenRouter key; the single LLM provider for all agents |
+| `OPEN_ROUTER_MODEL` | No | Model name (default `z-ai/glm-5.3-flash`) |
+| `OPEN_ROUTER_BASE_URL` | No | OpenRouter endpoint (default `https://openrouter.ai/api/v1`) |
 | `SERPAPI_API_KEY` | Yes | Flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geocoding, places, airports |
 | `OPENROUTESERVICE_API_KEY` | Yes | Directions and distance matrices |
@@ -399,7 +407,7 @@ Parallel multi-writer list fields (`flight_options`, `places`, `notes`, `errors`
   `TravelPlan`s are saved, as rows in the `trips` table when `DATABASE_URL` is configured.
 - Flight search performs one return-flight continuation, so a round-trip search typically
   yields one complete option; outbound-only results are not shown as complete round trips.
-- Free-tier providers (Gemini, SerpApi, Geoapify, OpenRouteService, Render) impose limits;
+- Free-tier providers (OpenRouter, SerpApi, Geoapify, OpenRouteService, Render) impose limits;
   confirm current quotas in each provider's dashboard.
 - `pyproject.toml`'s `ai-travel-planner` console entry point targets a module
   (`ai_travel_planner`) that does not exist; run the app with `uvicorn` as above.

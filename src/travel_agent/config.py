@@ -25,14 +25,12 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
 
-    # LLM / AI provider API keys
-    openai_api_key: str | None = None
-    anthropic_api_key: str | None = None
-    google_api_key: str | None = None
-
-    # Gemini agent
-    gemini_api_key: str | None = None
-    gemini_model: str = "gemini-3.5-flash-lite"
+    # LLM provider. OpenRouter is the single provider for every agent; there is
+    # no fallback provider. The model name and base URL default to the
+    # configured OpenRouter endpoint but can be overridden via the environment.
+    open_router_api_key: str | None = None
+    open_router_model: str = "z-ai/glm-5.3-flash"
+    open_router_base_url: str = "https://openrouter.ai/api/v1"
 
     # Travel data APIs
     serpapi_api_key: str | None = None

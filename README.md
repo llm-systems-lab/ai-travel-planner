@@ -13,7 +13,7 @@ a REST API. For requests that include a `telegram_chat_id`, it also sends the pl
 Telegram chat.
 
 It is built as a multi-agent [LangGraph](https://langchain-ai.github.io/langgraph/)
-workflow of four Google Gemini agents on top of
+workflow of four OpenRouter-backed agents on top of
 [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) tool servers. The LLM
 agents do the research, planning and option selection; the application deterministically
 parses provider responses, validates results, and enforces the trip budget.
@@ -46,7 +46,7 @@ parses provider responses, validates results, and enforces the trip budget.
 ![AI Travel Planner architecture](docs/architecture.svg)
 
 The diagram (`docs/architecture.svg`) shows the entrypoints, the LangGraph orchestrator,
-the four Gemini agents (Transport, Destination, Itinerary, Selection), the five MCP tool
+the four LLM agents (Transport, Destination, Itinerary, Selection), the five MCP tool
 servers, and the external providers. See [Architecture detail](#architecture-detail) for
 components and responsibilities.
 
@@ -57,8 +57,8 @@ Implemented in this repository:
 - **Multi-agent orchestration with LangGraph.** A `TravelState` graph runs the Transport
   and Destination agents in parallel, then a combined flight + hotel selection step, the
   Itinerary Agent, finalization, and (conditionally) notification.
-- **Four LLM agents** (Transport, Destination, Itinerary, Selection) powered by Google
-  Gemini via LangChain, each producing validated Pydantic structured output.
+- **Four LLM agents** (Transport, Destination, Itinerary, Selection) powered by OpenRouter
+  via LangChain, each producing validated Pydantic structured output.
 - **Five MCP tool servers** over stdio: Travel Search, Travel Discovery, Travel
   Conditions, Travel Geography, and Travel Notification.
 - **Model-assisted selection with a deterministic fallback.** Python builds and filters the
@@ -112,7 +112,7 @@ Implemented in this repository:
 | Pydantic v2 / pydantic-settings | Domain models and configuration |
 | LangChain (`langchain[mcp]`) | LLM agents and MCP integration |
 | LangGraph | Workflow orchestration |
-| langchain-google-genai | Google Gemini LLM provider |
+| langchain-openai | OpenRouter (OpenAI-compatible) LLM provider for every agent |
 | MCP Python SDK (`mcp`) | MCP servers and client |
 | httpx | Async HTTP for external APIs |
 | LangSmith (optional) | Tracing |
@@ -165,7 +165,7 @@ remaining budget: up to 6 hotels within budget, up to 3 within 30% above it, and
 further above it (at most 12 in total). Empty groups are omitted, a hotel never appears
 twice, and the selected hotel is always included and listed first.
 
-### Agents (Google Gemini)
+### Agents (OpenRouter)
 
 | Agent | Module | Responsibility | Tools |
 |---|---|---|---|
@@ -174,9 +174,11 @@ twice, and the selected hotel is always included and listed first.
 | Itinerary Agent | `agents/itinerary.py` | Day-by-day plan (no external tools) | — |
 | Selection Agent | `agents/selection.py` | Picks the best flight + hotel combination from Python-built candidates (no external tools) | — |
 
-Each agent returns validated structured output. The raw provider payloads are then
-re-parsed deterministically by the application modules listed under
-[Features](#features).
+Each agent returns validated structured output. All four agents share a single model
+factory (`agents/model.py`) that builds one OpenRouter-backed `ChatOpenAI` and wraps each
+Pydantic schema in an explicit LangChain `ToolStrategy`, so structured output is produced
+through tool/function calling. The raw provider payloads are then re-parsed deterministically
+by the application modules listed under [Features](#features).
 
 ### MCP servers
 
@@ -195,7 +197,9 @@ servers run as separate subprocesses using stdio transport.
 
 ### External integrations
 
-- **Google Gemini** — the LLM for all four agents (model from `GEMINI_MODEL`).
+- **OpenRouter** — the single LLM provider for all four agents via an OpenAI-compatible
+  client (model from `OPEN_ROUTER_MODEL`, default `z-ai/glm-5.3-flash`). There is no
+  fallback provider.
 - **SerpApi** — Google Flights and Google Hotels.
 - **Geoapify** — geocoding and place search (attractions, historic sights, museums,
   galleries, restaurants, airports). Place search uses one configurable
@@ -242,7 +246,7 @@ scripts/               per-component and end-to-end smoke tests (real API calls)
 
 - Python 3.13+ (see `.python-version`)
 - [uv](https://docs.astral.sh/uv/)
-- API keys for Google Gemini, SerpApi, Geoapify, OpenRouteService, and a Telegram bot
+- API keys for OpenRouter, SerpApi, Geoapify, OpenRouteService, and a Telegram bot
   (Telegram is only needed if you want notifications).
 
 ### Configuration
@@ -258,8 +262,9 @@ cp .env.example .env
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | Yes | Google Gemini API key for the agents (`GOOGLE_API_KEY` is also accepted as a fallback) |
-| `GEMINI_MODEL` | No | Gemini model name (default: `gemini-3.5-flash-lite`) |
+| `OPEN_ROUTER_API_KEY` | Yes | OpenRouter API key; the single LLM provider for all four agents |
+| `OPEN_ROUTER_MODEL` | No | Model name (default: `z-ai/glm-5.3-flash`) |
+| `OPEN_ROUTER_BASE_URL` | No | OpenRouter endpoint (default: `https://openrouter.ai/api/v1`) |
 | `SERPAPI_API_KEY` | Yes | SerpApi key for flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geoapify key for geocoding, places, and airports |
 | `OPENROUTESERVICE_API_KEY` | Yes | OpenRouteService key for directions and distance matrices |
@@ -276,7 +281,7 @@ cp .env.example .env
 
 ### Where to get the keys
 
-- Google Gemini: <https://aistudio.google.com/app/apikey>
+- OpenRouter: <https://openrouter.ai/keys>
 - SerpApi: <https://serpapi.com/manage-api-key>
 - Geoapify: <https://myprojects.geoapify.com/>
 - OpenRouteService: <https://openrouteservice.org/dev/#/signup>
@@ -568,7 +573,7 @@ Service** configured in the dashboard.
      ```
    - **Health Check Path:** `/health`
 4. Add the environment variables from [Configuration](#configuration) in the Render
-   dashboard (at minimum `GEMINI_API_KEY`, `SERPAPI_API_KEY`, `GEOAPIFY_API_KEY`,
+   dashboard (at minimum `OPEN_ROUTER_API_KEY`, `SERPAPI_API_KEY`, `GEOAPIFY_API_KEY`,
    `OPENROUTESERVICE_API_KEY`, `INFOPLAZA_API_KEY`, `TELEGRAM_BOT_TOKEN`). Set
    `TRACING_RUN_TYPE=prod` and, for
    trip history, `DATABASE_URL` (Neon). Do not commit secrets; enter them only in the
@@ -621,7 +626,7 @@ scripts, so avoid unnecessary runs.
 
 | Provider | Free-tier constraint (verify current limits) | Practical consequence |
 |---|---|---|
-| **Google Gemini** | The free tier is **rate-limited** (requests per minute/day and tokens) with limits that vary by model and region. Requests over the limit return HTTP `429`. | Bursty or repeated planning runs can be throttled. A run makes one call per research/planning agent plus at most one Selection call (skipped when fewer than two eligible candidates exist); the Selection Agent is not retried on `429` and falls back immediately. When another agent call is throttled, that branch degrades to a partial result with a note instead of failing the whole plan. A lower `GEMINI_MODEL` or slower cadence helps; the paid tier raises limits. |
+| **OpenRouter** | The free/shared tier is **rate-limited** (requests per minute/day and tokens) with limits that vary by model. Requests over the limit return HTTP `429`. | Bursty or repeated planning runs can be throttled. A run makes one call per research/planning agent plus at most one Selection call (skipped when fewer than two eligible candidates exist); the Selection Agent is not retried on `429` and falls back immediately. When another agent call is throttled, that branch degrades to a partial result with a note instead of failing the whole plan. A cheaper `OPEN_ROUTER_MODEL` or slower cadence helps; higher tiers raise limits. |
 | **SerpApi** | The free plan includes a small number of Google searches per month (documented around 100 at the time of writing). Each flight search and each hotel search consumes searches. | Only a few complete planning runs per month on the free plan. Prefer running the unit tests (mocked) over the end-to-end smoke script during development. |
 | **Geoapify** | The free plan is credit-based with a daily allowance; each places/geocoding request consumes credits. | Each planning run performs several destination searches (wide-radius place searches for sightseeing and restaurants, plus geocoding and airports). Heavy testing can exhaust the daily allowance and cause destination research to return partial or empty results. |
 | **OpenRouteService** | The free plan has limited daily requests and lower rate limits than paid tiers. | If the routing quota is exhausted, walking routes/durations cannot be computed. The itinerary is still produced, but walk legs are omitted and the affected days are reported as unrouted (`route data unavailable`) rather than with fabricated distances. |
@@ -650,7 +655,7 @@ Design consequences that follow from these limits (implemented behavior):
   Completed `TravelPlan`s are saved to the `trips` table when `DATABASE_URL` is configured.
 - **No booking, payment, or purchasing.** The plan only links to provider pages.
 - **Selection is model-assisted with a deterministic fallback.** The Selection Agent runs
-  only when at least two eligible candidates exist and Gemini is available; its choice is
+  only when at least two eligible candidates exist and the OpenRouter model is available; its choice is
   used only after Python validates the id and the budget, otherwise the deterministic
   selection is used.
 - **Round trips show only complete options.** Because the flight search performs a single

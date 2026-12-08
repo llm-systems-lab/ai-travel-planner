@@ -1,4 +1,4 @@
-"""Tests for Gemini-based transport selection and its deterministic fallback."""
+"""Tests for OpenRouter-based transport selection and its deterministic fallback."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -194,7 +194,7 @@ async def test_unstructured_response_falls_back(
 
 
 @pytest.mark.asyncio
-async def test_gemini_failure_falls_back_without_retry(
+async def test_model_failure_falls_back_without_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     flight = make_flight(price="100")
