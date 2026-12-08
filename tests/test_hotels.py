@@ -727,3 +727,19 @@ def test_categorize_hotels_ranks_by_quality_within_category() -> None:
     for category in ("Budget", "Comfort", "Premium"):
         ordered = [scores[hotel.name] for hotel in groups[category]]
         assert ordered == sorted(ordered, reverse=True)
+
+
+# --- Stable hotel identifiers ------------------------------------------------
+
+
+def test_hotel_id_is_deterministic_and_content_derived() -> None:
+    first = make_hotel("Hotel A", price_total=Decimal("100"))
+    same = make_hotel("Hotel A", price_total=Decimal("100"))
+    other = make_hotel("Hotel B", price_total=Decimal("100"))
+
+    assert first.id
+    assert first.id == same.id
+    assert first.id != other.id
+    # A content change yields a different id.
+    changed = make_hotel("Hotel A", price_total=Decimal("200"))
+    assert changed.id != first.id

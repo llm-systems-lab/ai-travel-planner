@@ -168,6 +168,7 @@ project or over-fragment modules without a concrete reason.
 | `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
 | `GET` | `/api/v1/trips` | List the client's saved trips, newest first |
 | `GET` | `/api/v1/trips/{id}` | Retrieve a saved trip (with its full plan) |
+| `POST` | `/api/v1/trips/{id}/hotel` | Select a saved hotel by its `id`; updates and persists the plan |
 | `DELETE` | `/api/v1/trips/{id}` | Delete a saved trip |
 | `GET` | `/api/v1/places/cities` | City/town autocomplete via Geoapify → list of city suggestions |
 
@@ -196,6 +197,13 @@ project or over-fragment modules without a concrete reason.
   unset, trip history endpoints return `503` (generic `"Trip history is unavailable."`)
   and planning still works (persistence is skipped). The streaming endpoint is unchanged
   and does not persist. Apply schema with `uv run alembic upgrade head`.
+- `POST /api/v1/trips/{id}/hotel` takes `{"hotel_id": "<HotelOption.id>"}` and re-selects
+  that saved hotel without rerunning LangGraph or contacting any provider: it reorders
+  `hotel_options` (chosen hotel first), rebuilds `hotel_categories`, recomputes
+  `estimated_total_cost` from the selected flight + chosen hotel, refreshes the
+  budget-overrun note, and persists the updated `TravelPlan`. Scoped to `X-Client-ID`
+  (another client's or a missing trip → `404`); an unknown hotel id → `404`; no
+  persistence configured → `503`. Returns the updated `TripRecord`.
 - Access control: every `/api/v1` endpoint except `POST /api/v1/auth/access`
   requires `Authorization: Bearer <token>`. Callers exchange `APP_ACCESS_PASSWORD`
   at that endpoint for a 24-hour JWT signed with `APP_ACCESS_TOKEN_SECRET` (HS256);
@@ -224,7 +232,9 @@ notification).
 - Round trips live on one `FlightOption` via `return_*` fields; outbound-only options are
   never presented as complete round trips.
 - Hotel prices carry the provider's currency, or `currency: null` when it cannot be
-  established reliably; `images` holds only verified absolute URLs.
+  established reliably; `images` holds only verified absolute URLs. Each `HotelOption`
+  also carries a stable, content-derived `id` (assigned automatically) used to re-select
+  a saved hotel.
 - `estimated_total_cost` = selected flight + selected hotel; `null` when either price is
   missing or not both in the requested currency (no conversion). `notes` explains why.
 

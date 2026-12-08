@@ -1140,6 +1140,9 @@ def _remaining_budget_note(
     )
 
 
+_OVERRUN_NOTE_PREFIX = "The selected flight and hotel total"
+
+
 def _budget_overrun_note(
     flight: FlightOption | None, hotel: HotelOption | None, request: TravelRequest
 ) -> str | None:
@@ -1158,7 +1161,7 @@ def _budget_overrun_note(
     if total is None or total <= budget:
         return None
     return (
-        f"The selected flight and hotel total {total} {request.currency}, which is "
+        f"{_OVERRUN_NOTE_PREFIX} {total} {request.currency}, which is "
         f"{total - budget} {request.currency} over the requested budget of "
         f"{budget} {request.currency}."
     )
@@ -2069,6 +2072,58 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
     notes = _drop_contradictory_route_claims(notes, plan)
     notes = _dedupe_notes(notes)
     return plan.model_copy(update={"notes": notes})
+
+
+def reselect_hotel(plan: TravelPlan, hotel_id: str) -> TravelPlan | None:
+    """Return a copy of ``plan`` with the hotel matching ``hotel_id`` selected.
+
+    Reorders ``hotel_options`` so the chosen hotel is first, rebuilds
+    ``hotel_categories`` (chosen hotel first within its category) and recomputes
+    ``estimated_total_cost`` and the budget-overrun note from the new selection.
+    Returns ``None`` when no saved hotel carries ``hotel_id``. Pure and offline:
+    no workflow run, no external calls, flight selection untouched.
+    """
+    selected = next(
+        (hotel for hotel in plan.hotel_options if hotel.id == hotel_id), None
+    )
+    if selected is None:
+        return None
+
+    request = plan.request
+    hotel_options = _selected_first(list(plan.hotel_options), selected)
+    weather = plan.weather
+    centre = (weather.latitude, weather.longitude) if weather is not None else None
+    hotel_categories = categorize_hotels(
+        hotel_options,
+        request,
+        places=plan.places,
+        city_centre=centre,
+        reference_budget=_remaining_hotel_budget(plan.selected_flight, request),
+    )
+    for category, hotels in hotel_categories.items():
+        hotel_categories[category] = _selected_first(hotels, selected)
+
+    cost = _estimate_total_cost(
+        {
+            "request": request,
+            "selected_flight": plan.selected_flight,
+            "selected_hotel": selected,
+        }
+    )
+    notes = [note for note in plan.notes if not note.startswith(_OVERRUN_NOTE_PREFIX)]
+    overrun = _budget_overrun_note(plan.selected_flight, selected, request)
+    if overrun is not None:
+        notes.append(overrun)
+
+    return plan.model_copy(
+        update={
+            "hotel_options": hotel_options,
+            "hotel_categories": hotel_categories,
+            "estimated_total_cost": cost,
+            "selected_hotel": selected,
+            "notes": notes,
+        }
+    )
 
 
 def _is_usable(state: TravelState) -> bool:

@@ -8,7 +8,7 @@ import pytest
 from travel_agent.flights import flight_quality_scores
 from travel_agent.graph import nodes
 from travel_agent.hotels import group_hotels_by_budget
-from travel_agent.schemas import FlightOption, HotelOption, TravelRequest
+from travel_agent.schemas import FlightOption, HotelOption, TravelPlan, TravelRequest
 from travel_agent.selection import select_transport_options
 
 CHECK_IN = date(2026, 12, 15)
@@ -687,3 +687,60 @@ def test_build_travel_plan_exposes_all_hotels_in_three_categories() -> None:
     }
     # The over-budget "Pricey" hotel is still present in the response.
     assert names == {"Cheap", "Pricey"}
+
+
+# --- Re-selecting a saved hotel ---------------------------------------------
+
+
+def test_reselect_hotel_reorders_recomputes_cost_and_overrun_note() -> None:
+    flight = make_flight(price="200")
+    cheap = make_hotel(
+        name="Cheap", price_total="300", rating=2.0, hotel_class=2, review_count=10
+    )
+    pricey = make_hotel(
+        name="Pricey", price_total="900", rating=5.0, hotel_class=5, review_count=2000
+    )
+    request = make_request(total_budget=250.0)
+    old_note = nodes._budget_overrun_note(flight, cheap, request)
+    assert old_note is not None
+    plan = TravelPlan(
+        request=request,
+        flight_options=[flight],
+        hotel_options=[cheap, pricey],
+        selected_flight=flight,
+        selected_hotel=cheap,
+        estimated_total_cost=Decimal("500"),
+        currency="EUR",
+        notes=["base note", old_note],
+    )
+
+    updated = nodes.reselect_hotel(plan, pricey.id)
+
+    assert updated is not None
+    assert updated.selected_hotel is pricey
+    assert updated.hotel_options[0] is pricey
+    assert updated.estimated_total_cost == Decimal("1100")
+    assert "base note" in updated.notes
+    # The stale overrun note is replaced by exactly one reflecting the new total.
+    overruns = [n for n in updated.notes if n.startswith(nodes._OVERRUN_NOTE_PREFIX)]
+    assert len(overruns) == 1
+    assert "1100 EUR" in overruns[0]
+    # The selected hotel leads its category.
+    for category in updated.hotel_categories.values():
+        if pricey in category:
+            assert category[0] is pricey
+
+
+def test_reselect_hotel_unknown_id_returns_none() -> None:
+    flight = make_flight(price="200")
+    hotel = make_hotel(name="Only", price_total="300")
+    plan = TravelPlan(
+        request=make_request(),
+        flight_options=[flight],
+        hotel_options=[hotel],
+        selected_flight=flight,
+        selected_hotel=hotel,
+        currency="EUR",
+    )
+
+    assert nodes.reselect_hotel(plan, "does-not-exist") is None

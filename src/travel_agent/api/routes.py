@@ -27,6 +27,7 @@ from travel_agent.db.dependencies import (
 from travel_agent.db.models import Trip
 from travel_agent.db.repository import TripRepository
 from travel_agent.graph import graph as compiled_graph
+from travel_agent.graph.nodes import reselect_hotel
 from travel_agent.integrations.geoapify import (
     MAX_AUTOCOMPLETE_LIMIT,
     MIN_AUTOCOMPLETE_LIMIT,
@@ -39,6 +40,7 @@ from travel_agent.places import (
 )
 from travel_agent.schemas import (
     CitySuggestion,
+    HotelSelectionRequest,
     PlaceDetails,
     TravelPlan,
     TravelRequest,
@@ -60,6 +62,7 @@ PLANNING_FAILED_DETAIL = "Travel planning failed. Please try again later."
 PLACE_DETAILS_FAILED_DETAIL = "Place details are unavailable. Please try again later."
 PLACE_ID_MAX_LENGTH = 256
 TRIP_NOT_FOUND_DETAIL = "Trip not found."
+HOTEL_NOT_FOUND_DETAIL = "Hotel not found in this trip."
 
 CITY_SUGGESTIONS_FAILED_DETAIL = (
     "City suggestions are unavailable. Please try again later."
@@ -257,6 +260,47 @@ async def get_trip(
             detail=TRIP_NOT_FOUND_DETAIL,
         )
     return _trip_record(trip)
+
+
+@router.post("/trips/{trip_id}/hotel", response_model=TripRecord)
+async def select_trip_hotel(
+    trip_id: UUID,
+    selection: HotelSelectionRequest,
+    client_id: ClientId,
+    repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
+) -> TripRecord:
+    """Select a saved hotel for an existing trip by its stable id.
+
+    Scoped to ``X-Client-ID``: the trip must belong to the client and the hotel
+    id must exist in its saved ``hotel_options`` (both ``404`` otherwise). The
+    plan's ``selected_hotel``, ``hotel_options`` order, ``hotel_categories``,
+    ``estimated_total_cost`` and budget-overrun note are updated and persisted.
+    No workflow is run and no provider is contacted.
+    """
+    repository = _require_repository(repository)
+    trip = await repository.get_for_client(trip_id, client_id)
+    if trip is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=TRIP_NOT_FOUND_DETAIL,
+        )
+
+    plan = reselect_hotel(TravelPlan.model_validate(trip.plan), selection.hotel_id)
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=HOTEL_NOT_FOUND_DETAIL,
+        )
+
+    updated = await repository.update_plan_for_client(
+        trip_id, client_id, plan.model_dump(mode="json")
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=TRIP_NOT_FOUND_DETAIL,
+        )
+    return _trip_record(updated)
 
 
 @router.delete("/trips/{trip_id}", status_code=status.HTTP_204_NO_CONTENT)

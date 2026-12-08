@@ -24,7 +24,13 @@ from travel_agent.db.dependencies import get_trip_repository
 from travel_agent.db.models import Trip
 from travel_agent.db.repository import TripRepository
 from travel_agent.main import app
-from travel_agent.schemas import TravelPlan, TravelRequest, WeatherForecast
+from travel_agent.schemas import (
+    FlightOption,
+    HotelOption,
+    TravelPlan,
+    TravelRequest,
+    WeatherForecast,
+)
 
 CLIENT_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 CLIENT_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -43,6 +49,54 @@ def request_payload() -> dict[str, Any]:
 def _plan() -> TravelPlan:
     request = TravelRequest.model_validate(request_payload())
     return TravelPlan(request=request, currency="EUR", notes=["ok"])
+
+
+def _selectable_plan() -> tuple[TravelPlan, FlightOption, HotelOption, HotelOption]:
+    """A saved plan with a flight and two selectable hotels (budget 1000 EUR)."""
+    request = TravelRequest.model_validate(
+        {**request_payload(), "total_budget": 1000, "currency": "EUR"}
+    )
+    flight = FlightOption(
+        airline="LOT",
+        flight_number="LO 1",
+        departure_airport="WAW",
+        arrival_airport="LHR",
+        departure_at=datetime(2026, 12, 15, 8, 0),
+        arrival_at=datetime(2026, 12, 15, 11, 0),
+        duration_minutes=180,
+        stops=0,
+        price=Decimal("200"),
+        currency="EUR",
+    )
+    first = HotelOption(
+        name="Budget Inn",
+        currency="EUR",
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+        price_total=Decimal("300"),
+        rating=3.0,
+    )
+    second = HotelOption(
+        name="Grand Hotel",
+        currency="EUR",
+        check_in_date=date(2026, 12, 15),
+        check_out_date=date(2026, 12, 18),
+        price_total=Decimal("900"),
+        rating=5.0,
+        hotel_class=5,
+        review_count=2000,
+    )
+    plan = TravelPlan(
+        request=request,
+        flight_options=[flight],
+        hotel_options=[first, second],
+        selected_flight=flight,
+        selected_hotel=first,
+        estimated_total_cost=Decimal("500"),
+        currency="EUR",
+        notes=["ok"],
+    )
+    return plan, flight, first, second
 
 
 class FakeGraph:
@@ -303,6 +357,111 @@ async def test_client_id_header_is_required(
 async def test_client_id_header_must_be_a_uuid(client: AsyncClient) -> None:
     response = await client.get("/api/v1/trips", headers={"X-Client-ID": "not-a-uuid"})
     assert response.status_code == 422
+
+
+# --- select a hotel for a saved trip -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_select_hotel_updates_plan_and_persists(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan, _flight, first, second = _selectable_plan()
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        plan=plan,
+    )
+
+    response = await client.post(
+        f"/api/v1/trips/{trip.id}/hotel",
+        json={"hotel_id": second.id},
+        headers={"X-Client-ID": CLIENT_A},
+    )
+
+    assert response.status_code == 200
+    plan_body = response.json()["plan"]
+    assert plan_body["selected_hotel"]["id"] == second.id
+    assert plan_body["hotel_options"][0]["id"] == second.id
+    # 200 flight + 900 hotel, over the 1000 budget by 100.
+    assert plan_body["estimated_total_cost"] == "1100"
+    assert any("over the requested budget" in note for note in plan_body["notes"])
+    categorised = [
+        hotel["id"]
+        for group in plan_body["hotel_categories"].values()
+        for hotel in group
+    ]
+    assert set(categorised) == {first.id, second.id}
+
+    async with session_factory() as session:
+        row = await session.get(Trip, trip.id)
+    assert row.plan["selected_hotel"]["id"] == second.id
+    assert row.plan["estimated_total_cost"] == "1100"
+
+
+@pytest.mark.asyncio
+async def test_select_hotel_unknown_id_returns_not_found(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan, _flight, first, _second = _selectable_plan()
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        plan=plan,
+    )
+
+    response = await client.post(
+        f"/api/v1/trips/{trip.id}/hotel",
+        json={"hotel_id": "not-a-saved-hotel"},
+        headers={"X-Client-ID": CLIENT_A},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Hotel not found in this trip."
+    async with session_factory() as session:
+        row = await session.get(Trip, trip.id)
+    assert row.plan["selected_hotel"]["id"] == first.id
+
+
+@pytest.mark.asyncio
+async def test_select_hotel_missing_trip_returns_not_found(client: AsyncClient) -> None:
+    response = await client.post(
+        "/api/v1/trips/00000000-0000-0000-0000-000000000000/hotel",
+        json={"hotel_id": "anything"},
+        headers={"X-Client-ID": CLIENT_A},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Trip not found."
+
+
+@pytest.mark.asyncio
+async def test_select_hotel_is_scoped_to_client(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan, _flight, first, second = _selectable_plan()
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        plan=plan,
+    )
+
+    response = await client.post(
+        f"/api/v1/trips/{trip.id}/hotel",
+        json={"hotel_id": second.id},
+        headers={"X-Client-ID": CLIENT_B},
+    )
+
+    assert response.status_code == 404
+    async with session_factory() as session:
+        row = await session.get(Trip, trip.id)
+    # Another client cannot change the owner's selection.
+    assert row.plan["selected_hotel"]["id"] == first.id
 
 
 # --- access control ----------------------------------------------------------

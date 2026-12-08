@@ -67,6 +67,25 @@ class TripRepository:
             )
             return result.scalar_one_or_none()
 
+    async def update_plan_for_client(
+        self,
+        trip_id: uuid.UUID,
+        client_id: uuid.UUID,
+        plan: dict[str, Any],
+    ) -> Trip | None:
+        """Replace the client's trip plan; return the trip or ``None`` if absent."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Trip).where(Trip.id == trip_id, Trip.client_id == client_id)
+            )
+            trip = result.scalar_one_or_none()
+            if trip is None:
+                return None
+            trip.plan = plan
+            await session.commit()
+            await session.refresh(trip)
+            return trip
+
     async def delete_for_client(self, trip_id: uuid.UUID, client_id: uuid.UUID) -> bool:
         """Delete the client's trip; return whether a row was removed."""
         async with self._session_factory() as session:
