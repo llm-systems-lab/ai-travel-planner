@@ -83,12 +83,7 @@ export default function TravelersBudgetSection() {
           name="total_budget"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>
-                Total Budget{' '}
-                <span className="font-normal text-muted-foreground">
-                  (optional)
-                </span>
-              </FormLabel>
+              <FormLabel>Total Budget</FormLabel>
               <FormControl>
                 <IconInput
                   icon={Wallet}

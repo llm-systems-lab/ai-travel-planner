@@ -39,7 +39,14 @@ export default function WeatherSummary({
                   {temperature ?? '—'}
                 </span>
               </div>
-              <span className="text-xs text-muted-foreground">{label}</span>
+              {day.weather_code !== null ? (
+                <span className="text-xs text-muted-foreground">{label}</span>
+              ) : null}
+              {day.wind_speed_max !== null ? (
+                <span className="text-[11px] text-muted-foreground">
+                  {Math.round(day.wind_speed_max)} km/h wind
+                </span>
+              ) : null}
               {day.precipitation_probability !== null ? (
                 <span className="text-[11px] text-muted-foreground">
                   {Math.round(day.precipitation_probability)}% rain

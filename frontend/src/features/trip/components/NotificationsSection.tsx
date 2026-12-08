@@ -25,7 +25,7 @@ export default function NotificationsSection() {
         name="telegram_chat_id"
         render={({ field }) => (
           <FormItem className="max-w-sm">
-            <FormLabel>Telegram chat ID (optional)</FormLabel>
+            <FormLabel>Telegram chat ID</FormLabel>
             <FormControl>
               <IconInput
                 icon={Send}
