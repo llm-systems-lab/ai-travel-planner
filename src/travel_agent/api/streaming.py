@@ -12,6 +12,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+from uuid import UUID
 
 from travel_agent.schemas import TravelPlan
 
@@ -128,7 +129,7 @@ async def stream_progress(
     workflow: Any,
     state: dict[str, Any],
     config: dict[str, Any],
-    on_completed: Callable[[TravelPlan], Awaitable[None]] | None = None,
+    on_completed: Callable[[TravelPlan], Awaitable[UUID | None]] | None = None,
 ) -> AsyncIterator[str]:
     """Yield SSE strings for a workflow run: progress, then completed or error.
 
@@ -139,7 +140,9 @@ async def stream_progress(
 
     ``on_completed`` (optional) runs exactly once with the finished plan, before
     the ``completed`` event is sent, so the plan is stored before the client sees
-    success. A failure in it is logged and never becomes an ``error`` event.
+    success; it returns the persisted trip id (or ``None`` when not persisted),
+    which is added to the ``completed`` event. A failure in it is logged and never
+    becomes an ``error`` event.
     """
     agen = workflow.astream_events(state, config, version="v2")
     iterator = agen.__aiter__()
@@ -177,12 +180,19 @@ async def stream_progress(
 
     plan = final_state.get("final_plan") if final_state is not None else None
     if isinstance(plan, TravelPlan):
+        trip_id: UUID | None = None
         if on_completed is not None:
             try:
-                await on_completed(plan)
+                trip_id = await on_completed(plan)
             except Exception:
                 logger.exception("Trip persistence callback failed.")
-        yield sse_event("completed", {"plan": plan.model_dump(mode="json")})
+        yield sse_event(
+            "completed",
+            {
+                "plan": plan.model_dump(mode="json"),
+                "trip_id": str(trip_id) if trip_id is not None else None,
+            },
+        )
     else:
         logger.warning("Trip planning stream finished without a usable plan.")
         yield sse_event("error", {"message": PLANNING_FAILED_MESSAGE})

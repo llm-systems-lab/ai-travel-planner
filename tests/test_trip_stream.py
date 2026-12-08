@@ -2,8 +2,9 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from travel_agent.api import streaming
 from travel_agent.api.routes import get_graph
 from travel_agent.api.streaming import stream_progress
 from travel_agent.db.dependencies import get_trip_repository
+from travel_agent.db.models import Trip
 from travel_agent.main import app
 from travel_agent.schemas import TravelPlan, TravelRequest
 
@@ -268,6 +270,8 @@ def test_stream_completed_event_contains_flat_plan(client: TestClient) -> None:
     assert data["plan"]["request"]["origin"] == "Warsaw, Poland"
     assert data["plan"]["flight_options"] == []
     assert "final_plan" not in data["plan"]
+    # The persisted trip id is an additional field on the existing event.
+    assert "trip_id" in data
 
 
 def test_stream_calls_workflow_once(client: TestClient) -> None:
@@ -284,9 +288,13 @@ class RecordingRepository:
 
     def __init__(self) -> None:
         self.created: list[dict[str, Any]] = []
+        self.ids: list[UUID] = []
 
-    async def create(self, **kwargs: Any) -> None:
+    async def create(self, **kwargs: Any) -> Trip:
         self.created.append(kwargs)
+        trip = Trip(id=uuid4(), created_at=datetime.now(UTC), **kwargs)
+        self.ids.append(trip.id)
+        return trip
 
 
 def test_stream_persists_exactly_one_trip_on_success(client: TestClient) -> None:
@@ -298,12 +306,30 @@ def test_stream_persists_exactly_one_trip_on_success(client: TestClient) -> None
     response = client.post("/api/v1/trips/stream", json=request_payload())
 
     assert response.status_code == 200
-    assert parse_sse(response.text)[-1][0] == "completed"
+    name, data = parse_sse(response.text)[-1]
+    assert name == "completed"
     assert len(repository.created) == 1
     saved = repository.created[0]
     assert saved["client_id"] == UUID("11111111-1111-1111-1111-111111111111")
     assert saved["origin"] == "Warsaw, Poland"
     assert saved["destination"] == "London, United Kingdom"
+    # The completed event exposes the persisted trip id.
+    assert data["trip_id"] == str(repository.ids[0])
+
+
+def test_stream_completed_has_no_trip_id_without_persistence(
+    client: TestClient,
+) -> None:
+    fake = FakeStreamingGraph(happy_path_events(make_plan()))
+    app.dependency_overrides[get_graph] = lambda: fake
+    # No repository override: persistence is disabled (conftest default).
+
+    response = client.post("/api/v1/trips/stream", json=request_payload())
+
+    name, data = parse_sse(response.text)[-1]
+    assert name == "completed"
+    assert data["plan"]["currency"] == "EUR"
+    assert data["trip_id"] is None
 
 
 def test_stream_does_not_persist_without_a_usable_plan(client: TestClient) -> None:
@@ -375,7 +401,10 @@ def test_non_streaming_endpoint_still_works(client: TestClient) -> None:
     response = client.post("/api/v1/trips", json=request_payload())
 
     assert response.status_code == 200
-    assert response.json()["currency"] == "EUR"
+    body = response.json()
+    # The non-streaming endpoint now returns the saved trip record (id + plan).
+    assert body["id"] is None
+    assert body["plan"]["currency"] == "EUR"
     assert fake.calls == 1
 
 

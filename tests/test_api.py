@@ -83,11 +83,14 @@ def test_create_trip_success(client: TestClient) -> None:
 
     assert response.status_code == 200
     body = response.json()
-    assert body["currency"] == "EUR"
-    assert body["request"]["origin"] == "Warsaw, Poland"
-    assert body["request"]["adults"] == 1
-    assert body["flight_options"] == []
-    assert body["itinerary"] == []
+    # The endpoint returns the saved trip record (id + plan); with no database
+    # configured there is no persisted id.
+    assert body["id"] is None
+    assert body["plan"]["currency"] == "EUR"
+    assert body["plan"]["request"]["origin"] == "Warsaw, Poland"
+    assert body["plan"]["request"]["adults"] == 1
+    assert body["plan"]["flight_options"] == []
+    assert body["plan"]["itinerary"] == []
     assert fake.calls == 1
 
 
@@ -137,9 +140,9 @@ def test_create_trip_serializes_full_plan(client: TestClient) -> None:
 
     assert response.status_code == 200
     body = response.json()
-    assert body["itinerary"][0]["activities"][0]["name"] == "British Museum"
-    assert body["places"][0]["name"] == "British Museum"
-    assert body["notes"] == ["The travel plan was sent via Telegram."]
+    assert body["plan"]["itinerary"][0]["activities"][0]["name"] == "British Museum"
+    assert body["plan"]["places"][0]["name"] == "British Museum"
+    assert body["plan"]["notes"] == ["The travel plan was sent via Telegram."]
 
 
 def test_create_trip_invalid_payload(client: TestClient) -> None:

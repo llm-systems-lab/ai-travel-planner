@@ -164,7 +164,7 @@ project or over-fragment modules without a concrete reason.
 |---|---|---|
 | `GET` | `/health` | Liveness probe → `{"status": "ok"}` |
 | `POST` | `/api/v1/auth/access` | Exchange the shared password for a signed 24h Bearer JWT |
-| `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` → `TravelPlan` |
+| `POST` | `/api/v1/trips` | Plan a trip from a `TravelRequest` → `TripRecord` (`id` + `plan`) |
 | `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
 | `GET` | `/api/v1/trips` | List the client's saved trips, newest first |
 | `GET` | `/api/v1/trips/{id}` | Retrieve a saved trip (with its full plan) |
@@ -173,7 +173,10 @@ project or over-fragment modules without a concrete reason.
 | `GET` | `/api/v1/places/cities` | City/town autocomplete via Geoapify → list of city suggestions |
 
 - `POST /api/v1/trips` runs the whole workflow synchronously (tens of seconds to minutes)
-  and returns `200` `TravelPlan`. Provider/planning failure → `502` with a generic
+  and returns `200` `TripRecord` (`id` + `plan`). The stored record's `id` is the persisted
+  trip id (usable with the history and hotel-selection endpoints); when persistence is not
+  configured the record carries `id: null` (planning still succeeds). Provider/planning
+  failure → `502` with a generic
   `{"detail": "Travel planning failed. Please try again later."}`; body validation → `422`.
   API calls fail fast; smoke scripts can take ~4–5 minutes.
 - `GET /api/v1/places/cities` takes a required `text` query parameter and an optional
@@ -183,20 +186,23 @@ project or over-fragment modules without a concrete reason.
   `longitude`. Queries shorter than 2 characters and empty provider results return `[]`
   without contacting the provider; a provider failure → generic `502`.
 - `POST /api/v1/trips/stream` emits SSE `progress` (`{stage, status, message}`), then a
-  `completed` (`{plan}`) or `error` (`{message}`) event, with a `: keep-alive` comment
-  roughly every 15s. Stages: `initializing`, `transport`, `destination`,
-  `hotel_selection`, `itinerary`, `finalizing`, `notification`.
+  `completed` (`{plan, trip_id}`) or `error` (`{message}`) event, with a `: keep-alive`
+  comment roughly every 15s. Stages: `initializing`, `transport`, `destination`,
+  `hotel_selection`, `itinerary`, `finalizing`, `notification`. `trip_id` is the persisted
+  trip's id, or `null` when persistence is not configured.
 - CORS: origins from `CORS_ALLOW_ORIGINS` (comma-separated; default
   `http://localhost:5173`); methods `GET, POST, OPTIONS`; headers `Content-Type`,
   `Authorization` (needed for the Bearer token), `X-Client-ID`; credentials disabled.
-- Persistence: `POST /api/v1/trips` stores the generated plan (JSONB) for the client
-  once planning succeeds; the response is still the `TravelPlan` (unchanged). The client
-  is identified by a required `X-Client-ID` UUID header (also required on the history
+- Persistence: `POST /api/v1/trips` stores the generated plan (JSONB) once per successful
+  generation for the client and returns the saved `TripRecord`; the streaming endpoint
+  persists once on success and reports the id in its `completed` event. The client is
+  identified by a required `X-Client-ID` UUID header (also required on the history
   endpoints), and reads/deletes are always scoped by both trip id and client id, so a
   missing/other client's trip is `404`. List is newest first. When `DATABASE_URL` is
   unset, trip history endpoints return `503` (generic `"Trip history is unavailable."`)
-  and planning still works (persistence is skipped). The streaming endpoint is unchanged
-  and does not persist. Apply schema with `uv run alembic upgrade head`.
+  and planning still works (persistence is skipped; the created record carries
+  `id: null` and the stream's `trip_id` is `null`). Apply schema with
+  `uv run alembic upgrade head`.
 - `POST /api/v1/trips/{id}/hotel` takes `{"hotel_id": "<HotelOption.id>"}` and re-selects
   that saved hotel without rerunning LangGraph or contacting any provider: it reorders
   `hotel_options` (chosen hotel first), rebuilds `hotel_categories`, recomputes
