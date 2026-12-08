@@ -1,5 +1,7 @@
 """Pydantic schemas for the Travel Planning Agent."""
 
+import hashlib
+import json
 import re
 from datetime import date, datetime
 from decimal import Decimal
@@ -10,6 +12,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 TravelPace = Literal["relaxed", "moderate", "packed"]
 MealPeriod = Literal["breakfast", "lunch", "dinner"]
+# Hotel presentation categories, derived deterministically from price and
+# quality signals (never from the provider or the model).
+HotelCategory = Literal["Budget", "Comfort", "Premium"]
 # Single source of truth for the currency-code shape, shared by the domain
 # models, the flight/hotel parsers and the MCP servers.
 CURRENCY_CODE_PATTERN = r"^[A-Z]{3}$"
@@ -161,6 +166,27 @@ class HotelOption(BaseModel):
     booking_url: str | None = None
     latitude: Latitude | None = None
     longitude: Longitude | None = None
+    # Stable, content-derived identifier, assigned automatically when unset, so a
+    # saved hotel can be referenced (and re-selected) without depending on its
+    # position in the list.
+    id: str = ""
+
+    @model_validator(mode="after")
+    def _assign_id(self) -> "HotelOption":
+        if not self.id:
+            object.__setattr__(self, "id", _hotel_identifier(self))
+        return self
+
+
+def _hotel_identifier(hotel: "HotelOption") -> str:
+    """Return a deterministic id derived from the hotel's own content.
+
+    A SHA-256 digest of the hotel's JSON fields (excluding ``id``), so equal
+    hotels share an id and the value is stable across processes and reads.
+    """
+    payload = hotel.model_dump(mode="json", exclude={"id"})
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 class Place(BaseModel):
@@ -277,6 +303,14 @@ class TravelPlan(BaseModel):
     request: TravelRequest
     flight_options: list[FlightOption] = Field(default_factory=list)
     hotel_options: list[HotelOption] = Field(default_factory=list)
+    # Every parsed hotel grouped into ``Budget``/``Comfort``/``Premium``,
+    # ranked by quality within each category. All three categories are present;
+    # over-budget, unpriced and different-currency hotels are preserved here
+    # (never discarded). ``hotel_options`` holds the same hotels with the
+    # selected one first.
+    hotel_categories: dict[HotelCategory, list[HotelOption]] = Field(
+        default_factory=dict
+    )
     weather: WeatherForecast | None = None
     places: list[Place] = Field(default_factory=list)
     itinerary: list[ItineraryDay] = Field(default_factory=list)
@@ -314,3 +348,9 @@ class TripRecord(TripSummary):
     """A persisted trip including its full generated plan."""
 
     plan: TravelPlan
+
+
+class HotelSelectionRequest(BaseModel):
+    """Body for selecting a hotel within a saved trip by its stable id."""
+
+    hotel_id: str = Field(min_length=1, max_length=64)

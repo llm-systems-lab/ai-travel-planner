@@ -105,18 +105,25 @@ Graph: `graph/builder.py`. Nodes and deterministic helpers: `graph/nodes.py`.
 
 ### Transport selection
 
-`selection.py` builds candidate flight + hotel combinations. With a budget, only
-combinations whose comparable total (both prices in the requested currency) is within
-`total_budget` are eligible. When ≥2 eligible candidates exist, the tool-less Selection
-Agent receives the normalized candidate list and returns a `combination_id` + explanation;
-Python validates the id/budget and reorders the chosen pair to the front. On any failure
-(<2 candidates, model unavailable, invalid id, or over-budget choice) the deterministic
-quality selection is used, so the **budget ceiling is always enforced**. Selection is not
-retried on rate limits.
+`selection.py` builds candidate flight + hotel combinations. The budget is guidance, not
+a hard filter: with a budget, within-budget combinations are offered first, but
+over-budget combinations priced in the requested currency are still offered (each flagged
+with its own `within_budget`). When ≥2 candidates exist, the tool-less Selection Agent
+receives the normalized candidate list and returns a `combination_id` + explanation;
+Python validates the id and reorders the chosen pair to the front. The deterministic
+selection still prefers a within-budget combination and falls back to the cheapest when
+none fits, so the budget is respected by default, but the model may choose an
+over-budget option. On any failure (<2 candidates, model unavailable, invalid id) the
+deterministic quality selection is used. Selection is not retried on rate limits.
 
-Returned `hotel_options` are grouped by remaining budget: ≤6 within budget, ≤3 within 30%
-above it, ≤3 further above it (at most 12 total); empty groups are omitted, duplicates are
-collapsed, and the selected hotel is always included and listed first.
+Every parsed hotel is preserved (duplicates collapsed to the cheapest copy), including
+over-budget, unpriced and different-currency hotels — none are dropped for exceeding the
+remaining budget. Build (`build_travel_plan`) groups the returned hotels into
+`Budget`/`Comfort`/`Premium` (all three keys always present) by blending quality with a
+price position relative to the remaining budget (or within the hotel's own currency when
+no budget is comparable), ranks them by quality within each category, and exposes the
+grouping as `TravelPlan.hotel_categories`. The selected hotel is always included and kept
+first in the existing flat `hotel_options` list.
 
 ## Directory structure
 
@@ -161,6 +168,7 @@ project or over-fragment modules without a concrete reason.
 | `POST` | `/api/v1/trips/stream` | Same body; streams planning progress as SSE |
 | `GET` | `/api/v1/trips` | List the client's saved trips, newest first |
 | `GET` | `/api/v1/trips/{id}` | Retrieve a saved trip (with its full plan) |
+| `POST` | `/api/v1/trips/{id}/hotel` | Select a saved hotel by its `id`; updates and persists the plan |
 | `DELETE` | `/api/v1/trips/{id}` | Delete a saved trip |
 | `GET` | `/api/v1/places/cities` | City/town autocomplete via Geoapify → list of city suggestions |
 
@@ -189,6 +197,13 @@ project or over-fragment modules without a concrete reason.
   unset, trip history endpoints return `503` (generic `"Trip history is unavailable."`)
   and planning still works (persistence is skipped). The streaming endpoint is unchanged
   and does not persist. Apply schema with `uv run alembic upgrade head`.
+- `POST /api/v1/trips/{id}/hotel` takes `{"hotel_id": "<HotelOption.id>"}` and re-selects
+  that saved hotel without rerunning LangGraph or contacting any provider: it reorders
+  `hotel_options` (chosen hotel first), rebuilds `hotel_categories`, recomputes
+  `estimated_total_cost` from the selected flight + chosen hotel, refreshes the
+  budget-overrun note, and persists the updated `TravelPlan`. Scoped to `X-Client-ID`
+  (another client's or a missing trip → `404`); an unknown hotel id → `404`; no
+  persistence configured → `503`. Returns the updated `TripRecord`.
 - Access control: every `/api/v1` endpoint except `POST /api/v1/auth/access`
   requires `Authorization: Bearer <token>`. Callers exchange `APP_ACCESS_PASSWORD`
   at that endpoint for a 24-hour JWT signed with `APP_ACCESS_TOKEN_SECRET` (HS256);
@@ -208,14 +223,18 @@ notification).
 
 ### `TravelPlan` response
 
-`request`, `flight_options`, `hotel_options`, `weather`, `places`, `itinerary`,
-`estimated_total_cost`, `currency`, `selected_flight`, `selected_hotel`, `notes`. Lists may
-be empty/partial depending on what providers returned.
+`request`, `flight_options`, `hotel_options`, `hotel_categories`, `weather`, `places`,
+`itinerary`, `estimated_total_cost`, `currency`, `selected_flight`, `selected_hotel`,
+`notes`. Lists may be empty/partial depending on what providers returned.
+`hotel_categories` is a `Budget`/`Comfort`/`Premium` grouping of the same
+`hotel_options` objects (all three keys always present; ranked by quality within each).
 
 - Round trips live on one `FlightOption` via `return_*` fields; outbound-only options are
   never presented as complete round trips.
 - Hotel prices carry the provider's currency, or `currency: null` when it cannot be
-  established reliably; `images` holds only verified absolute URLs.
+  established reliably; `images` holds only verified absolute URLs. Each `HotelOption`
+  also carries a stable, content-derived `id` (assigned automatically) used to re-select
+  a saved hotel.
 - `estimated_total_cost` = selected flight + selected hotel; `null` when either price is
   missing or not both in the requested currency (no conversion). `notes` explains why.
 
