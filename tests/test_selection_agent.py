@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from travel_agent.agents.selection import SelectionChoice
+from travel_agent.agents.selection import SYSTEM_PROMPT, SelectionChoice
 from travel_agent.graph import nodes
 from travel_agent.schemas import FlightOption, HotelOption, TravelRequest
 from travel_agent.selection import (
@@ -40,7 +40,20 @@ def make_flight(
     currency: str = "EUR",
     stops: int = 0,
     duration: int = 120,
+    round_trip: bool = False,
 ) -> FlightOption:
+    return_fields = (
+        {
+            "return_airline": "LOT",
+            "return_flight_number": "LO 2",
+            "return_departure_airport": "LHR",
+            "return_arrival_airport": "WAW",
+            "return_departure_at": datetime(2026, 12, 18, 18, 0),
+            "return_arrival_at": datetime(2026, 12, 18, 21, 0),
+        }
+        if round_trip
+        else {}
+    )
     return FlightOption(
         airline="LOT",
         flight_number=number,
@@ -52,6 +65,7 @@ def make_flight(
         stops=stops,
         price=Decimal(price),
         currency=currency,
+        **return_fields,
     )
 
 
@@ -358,3 +372,94 @@ async def test_model_may_choose_an_over_budget_hotel(
     assert calls["factories"] == 1
     assert update["selected_hotel"] is pricier
     assert update["hotel_options"][0] is pricier
+
+
+@pytest.mark.asyncio
+async def test_override_reports_overrun_without_stale_cheapest_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flight = make_flight(price="100")
+    cheaper = make_hotel(
+        name="Cheaper", price_total="400", rating=5.0, hotel_class=5, review_count=2000
+    )
+    pricier = make_hotel(
+        name="Pricier", price_total="500", rating=4.0, hotel_class=4, review_count=1000
+    )
+    agent = _FakeAgent(
+        response=SelectionChoice(combination_id="c1", explanation="Worth it.")
+    )
+    _patch_selection(monkeypatch, agent)
+
+    update = await nodes.rank_hotels(
+        _state(budget=300.0, flight=flight, hotels=[cheaper, pricier])
+    )
+
+    notes = update["notes"]
+    assert update["selected_hotel"] is pricier
+    # The deterministic notes must not claim the cheapest option was chosen...
+    assert not any("cheapest" in note.lower() for note in notes)
+    # ...and the actual overrun for the selected options is reported.
+    assert any("over the requested budget" in note for note in notes)
+
+
+def test_candidate_payload_includes_budget_status() -> None:
+    over = TransportCandidate(
+        id="c1",
+        flight=make_flight(price="300"),
+        hotel=make_hotel(name="Pricey", price_total="900"),
+        total=Decimal("1200"),
+        currency="EUR",
+        within_budget=False,
+    )
+    within = TransportCandidate(
+        id="c0",
+        flight=make_flight(price="300"),
+        hotel=make_hotel(name="Cheap", price_total="100"),
+        total=Decimal("400"),
+        currency="EUR",
+        within_budget=True,
+    )
+
+    assert nodes._candidate_payload(over)["within_budget"] is False
+    assert nodes._candidate_payload(within)["within_budget"] is True
+    assert nodes._candidate_payload(over)["total_price"] == "1200"
+    assert nodes._candidate_payload(over)["currency"] == "EUR"
+
+
+def test_selection_prompt_treats_budget_as_preference() -> None:
+    prompt = SYSTEM_PROMPT.lower()
+
+    assert "hard ceiling" not in prompt
+    assert "preference" in prompt
+
+
+@pytest.mark.asyncio
+async def test_remaining_budget_note_uses_final_selected_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two round-trip flights. The deterministic pick is the cheaper "LOW", but
+    # the model overrides to "HIGH"; the remaining-budget note must reference the
+    # flight that is actually selected.
+    high = make_flight(
+        number="HIGH", price="200", stops=0, duration=120, round_trip=True
+    )
+    low = make_flight(number="LOW", price="150", stops=2, duration=400, round_trip=True)
+    hotel = make_hotel(name="Only", price_total="400")
+    agent = _FakeAgent(
+        response=SelectionChoice(combination_id="c0", explanation="Faster.")
+    )
+    _patch_selection(monkeypatch, agent)
+    state = {
+        "request": make_request(total_budget=250.0),
+        "flight_options": [high, low],
+        "hotel_options": [hotel],
+        "places": [],
+        "weather": None,
+    }
+
+    update = await nodes.rank_hotels(state)
+
+    notes = update["notes"]
+    assert update["selected_flight"] is high
+    assert any("after the selected flight (200 EUR)" in note for note in notes)
+    assert not any("(150 EUR)" in note for note in notes)

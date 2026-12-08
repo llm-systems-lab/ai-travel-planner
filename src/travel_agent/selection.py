@@ -50,6 +50,13 @@ def _comparable_total(
     return flight.price + hotel.price_total
 
 
+def _budget_amount(request: TravelRequest) -> Decimal | None:
+    """The requested total budget as ``Decimal``, or ``None`` when unset."""
+    if request.total_budget is None:
+        return None
+    return Decimal(str(request.total_budget))
+
+
 def _remaining_hotel_budget(
     flight: FlightOption | None, request: TravelRequest
 ) -> Decimal | None:
@@ -127,9 +134,7 @@ def select_transport_options(
     flight_scores = flight_quality_scores(flights)
     hotel_scores = hotel_quality_scores(hotels, request, places, city_centre)
     currency = request.currency
-    budget = (
-        Decimal(str(request.total_budget)) if request.total_budget is not None else None
-    )
+    budget = _budget_amount(request)
 
     candidates: list[tuple[Decimal, float, int, int]] = []
     for flight_index, flight in enumerate(flights):
@@ -157,9 +162,8 @@ def select_transport_options(
                 chosen = (cheapest[2], cheapest[3])
                 notes.append(
                     "No flight and hotel combination fits the requested budget "
-                    f"of {budget} {currency}; the cheapest available combination "
-                    f"({cheapest[0]} {currency}) was selected instead of "
-                    "exceeding the budget."
+                    f"of {budget} {currency}; the closest alternatives are shown "
+                    "so a more expensive option can still be chosen."
                 )
     elif budget is not None and flights and hotels:
         notes.append(
@@ -169,12 +173,7 @@ def select_transport_options(
 
     ordered_flights = _ordered(flights, chosen[0] if chosen else None, flight_scores)
 
-    chosen_flight_index = chosen[0] if chosen is not None else None
     chosen_hotel_index = chosen[1] if chosen is not None else None
-
-    selected_flight = (
-        flights[chosen_flight_index] if chosen_flight_index is not None else None
-    )
 
     # Keep the deterministically chosen hotel first, and always include it so the
     # returned list and ``selected_hotel`` can never disagree. Every other hotel
@@ -184,21 +183,6 @@ def select_transport_options(
     if preferred is not None:
         rest = [hotel for hotel in ordered_hotels if hotel is not preferred]
         ordered_hotels = [preferred, *rest]
-
-    remaining = _remaining_hotel_budget(selected_flight, request)
-    if remaining is not None and not any(
-        hotel.currency == currency
-        and hotel.price_total is not None
-        and hotel.price_total <= remaining
-        for hotel in ordered_hotels
-    ):
-        notes.append(
-            "No available accommodation fits the remaining budget of "
-            f"{remaining} {currency} after the selected flight "
-            f"({selected_flight.price} {currency}); the closest alternatives "
-            "are shown, and the cheapest available hotel is used for the "
-            "cost estimate."
-        )
 
     return TransportSelection(
         flights=ordered_flights,
@@ -254,9 +238,7 @@ def build_candidates(
     flight_scores = flight_quality_scores(flights)
     hotel_scores = hotel_quality_scores(hotels, request, places, city_centre)
     currency = request.currency
-    budget = (
-        Decimal(str(request.total_budget)) if request.total_budget is not None else None
-    )
+    budget = _budget_amount(request)
 
     comparable: list[tuple[float, Decimal, int, int]] = []
     incomparable: list[tuple[float, int, int]] = []

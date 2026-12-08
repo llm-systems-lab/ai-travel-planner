@@ -72,6 +72,8 @@ from travel_agent.schemas import (
 from travel_agent.selection import (
     TransportCandidate,
     TransportSelection,
+    _budget_amount,
+    _comparable_total,
     _remaining_hotel_budget,
     build_candidates,
     select_candidate,
@@ -1032,6 +1034,7 @@ def _candidate_payload(candidate: TransportCandidate) -> dict[str, Any]:
             "amenities": hotel.amenities,
         },
         "total_price": str(candidate.total) if candidate.total is not None else None,
+        "within_budget": candidate.within_budget,
         "currency": candidate.currency,
     }
 
@@ -1106,6 +1109,61 @@ async def _select_with_model(
     return candidate, choice.explanation
 
 
+def _remaining_budget_note(
+    flight: FlightOption | None,
+    hotels: list[HotelOption],
+    request: TravelRequest,
+) -> str | None:
+    """Note that no hotel fits the remaining budget after the final flight.
+
+    Computed from the actually selected flight (after any model override) so the
+    note never references a flight that is no longer selected, and only when the
+    remaining budget is known and comparable.
+    """
+    if flight is None:
+        return None
+    remaining = _remaining_hotel_budget(flight, request)
+    if remaining is None:
+        return None
+    currency = request.currency
+    if any(
+        hotel.currency == currency
+        and hotel.price_total is not None
+        and hotel.price_total <= remaining
+        for hotel in hotels
+    ):
+        return None
+    return (
+        "No available accommodation fits the remaining budget of "
+        f"{remaining} {currency} after the selected flight "
+        f"({flight.price} {currency}); the closest alternatives are shown."
+    )
+
+
+def _budget_overrun_note(
+    flight: FlightOption | None, hotel: HotelOption | None, request: TravelRequest
+) -> str | None:
+    """Note the final selection's over-budget amount, or ``None`` when it fits.
+
+    Computed from the actually selected flight and hotel (after any model
+    override), so the note never goes stale, and only when both prices are
+    comparable in the requested currency.
+    """
+    if flight is None or hotel is None:
+        return None
+    budget = _budget_amount(request)
+    if budget is None:
+        return None
+    total = _comparable_total(flight, hotel, request.currency)
+    if total is None or total <= budget:
+        return None
+    return (
+        f"The selected flight and hotel total {total} {request.currency}, which is "
+        f"{total - budget} {request.currency} over the requested budget of "
+        f"{budget} {request.currency}."
+    )
+
+
 async def rank_hotels(state: TravelState) -> dict[str, Any]:
     """Select the best flight + hotel combination (deterministic, model-assisted).
 
@@ -1113,10 +1171,10 @@ async def rank_hotels(state: TravelState) -> dict[str, Any]:
     the candidate combinations and the deterministic selection; when at least two
     eligible candidates exist and Gemini is available, the Selection Agent picks
     one and its valid id overrides the deterministic choice. Any failure keeps the
-    deterministic selection, so the budget ceiling is always enforced. The chosen
-    combination leads ``hotel_options`` and is exposed through
-    ``selected_flight``/``selected_hotel``; a note is added when the requested
-    budget could not be met or enforced.
+    deterministic selection, so the budget is respected by default without being a
+    hard ceiling. The chosen combination leads ``hotel_options`` and is exposed
+    through ``selected_flight``/``selected_hotel``; a note records the overrun when
+    the final selection exceeds the requested budget.
     """
     request = state.get("request")
     if request is None:
@@ -1145,13 +1203,27 @@ async def rank_hotels(state: TravelState) -> dict[str, Any]:
             notes=[*selection.notes, f"Flight and hotel selection: {explanation}"],
         )
 
+    # State the final selection's budget facts from the chosen options, so a
+    # model override cannot leave a stale "cheapest was selected" claim behind.
+    notes = list(selection.notes)
+    remaining_note = _remaining_budget_note(
+        selection.selected_flight, selection.hotels, request
+    )
+    if remaining_note is not None:
+        notes.append(remaining_note)
+    overrun = _budget_overrun_note(
+        selection.selected_flight, selection.selected_hotel, request
+    )
+    if overrun is not None:
+        notes.append(overrun)
+
     update: dict[str, Any] = {"hotel_options": selection.hotels}
     if selection.selected_flight is not None:
         update["selected_flight"] = selection.selected_flight
     if selection.selected_hotel is not None:
         update["selected_hotel"] = selection.selected_hotel
-    if selection.notes:
-        update["notes"] = selection.notes
+    if notes:
+        update["notes"] = notes
     return update
 
 

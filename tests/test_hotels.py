@@ -667,6 +667,19 @@ def test_categorize_hotels_over_budget_is_not_automatically_premium() -> None:
     assert poor not in groups["Premium"]
 
 
+def test_categorize_hotels_neutral_quality_over_budget_is_not_premium() -> None:
+    # A lone hotel has no quality spread (neutral 0.5), so an over-budget price
+    # must not promote it to Premium on price alone.
+    hotel = make_hotel("Only", price_total=Decimal("400"))
+
+    groups = categorize_hotels(
+        [hotel], make_request(total_budget=500.0), reference_budget=Decimal("100")
+    )
+
+    assert groups["Premium"] == []
+    assert groups["Comfort"] == [hotel]
+
+
 def test_categorize_hotels_preserves_unpriced_and_other_currency() -> None:
     eur = make_hotel("EUR", price_total=Decimal("100"))
     usd = make_hotel("USD", price_total=Decimal("100"), currency="USD")

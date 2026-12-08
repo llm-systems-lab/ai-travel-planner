@@ -533,7 +533,7 @@ def categorize_hotels(
             _CATEGORY_QUALITY_WEIGHT * normalized[index]
             + _CATEGORY_PRICE_WEIGHT * price_position
         )
-        if position >= _CATEGORY_PREMIUM_THRESHOLD:
+        if normalized[index] > _NEUTRAL and position >= _CATEGORY_PREMIUM_THRESHOLD:
             category = "Premium"
         elif position >= _CATEGORY_COMFORT_THRESHOLD:
             category = "Comfort"
