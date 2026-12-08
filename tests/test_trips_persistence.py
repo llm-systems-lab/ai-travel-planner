@@ -430,6 +430,34 @@ async def test_select_hotel_updates_plan_and_persists(
 
 
 @pytest.mark.asyncio
+async def test_select_hotel_keeps_ai_recommendation(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan, _flight, first, second = _selectable_plan()
+    plan = plan.model_copy(update={"ai_recommended_hotel": first})
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        plan=plan,
+    )
+
+    response = await client.post(
+        f"/api/v1/trips/{trip.id}/hotel",
+        json={"hotel_id": second.id},
+        headers={"X-Client-ID": CLIENT_A},
+    )
+
+    assert response.status_code == 200
+    body = response.json()["plan"]
+    # The user's selection moves to the new hotel; the AI recommendation is
+    # fixed and never follows it.
+    assert body["selected_hotel"]["id"] == second.id
+    assert body["ai_recommended_hotel"]["id"] == first.id
+
+
+@pytest.mark.asyncio
 async def test_select_hotel_unknown_id_returns_not_found(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:

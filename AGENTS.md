@@ -127,8 +127,13 @@ remaining budget. Build (`build_travel_plan`) groups the returned hotels into
 `Budget`/`Comfort`/`Premium` (all three keys always present) by blending quality with a
 price position relative to the remaining budget (or within the hotel's own currency when
 no budget is comparable), ranks them by quality within each category, and exposes the
-grouping as `TravelPlan.hotel_categories`. The selected hotel is always included and kept
-first in the existing flat `hotel_options` list.
+grouping as `TravelPlan.hotel_categories`. Each category is capped to
+`MAX_HOTELS_PER_CATEGORY` (5) for presentation, always keeping the selected and
+AI-recommended hotel visible; the capped-out hotels remain in the flat `hotel_options`
+list (the full search results), where the selected hotel is always included and kept
+first. `build_travel_plan` records the generation-time recommendation as
+`TravelPlan.ai_recommended_hotel`; it is distinct from `selected_hotel` and does not move
+when the user re-selects a hotel.
 
 ## Directory structure
 
@@ -211,11 +216,12 @@ project or over-fragment modules without a concrete reason.
   `uv run alembic upgrade head`.
 - `POST /api/v1/trips/{id}/hotel` takes `{"hotel_id": "<HotelOption.id>"}` and re-selects
   that saved hotel without rerunning LangGraph or contacting any provider: it reorders
-  `hotel_options` (chosen hotel first), rebuilds `hotel_categories`, recomputes
-  `estimated_total_cost` from the selected flight + chosen hotel, refreshes the
-  budget-overrun note, and persists the updated `TravelPlan`. Scoped to `X-Client-ID`
-  (another client's or a missing trip → `404`); an unknown hotel id → `404`; no
-  persistence configured → `503`. Returns the updated `TripRecord`.
+  `hotel_options` (chosen hotel first), rebuilds `hotel_categories` (capped for display),
+  recomputes `estimated_total_cost` from the selected flight + chosen hotel, refreshes
+  the budget-overrun note, and persists the updated `TravelPlan`. `ai_recommended_hotel`
+  is left untouched, so the recommendation never follows the selection. Scoped to
+  `X-Client-ID` (another client's or a missing trip → `404`); an unknown hotel id → `404`;
+  no persistence configured → `503`. Returns the updated `TripRecord`.
 - Access control: every `/api/v1` endpoint except `POST /api/v1/auth/access`
   requires `Authorization: Bearer <token>`. Callers exchange `APP_ACCESS_PASSWORD`
   at that endpoint for a 24-hour JWT signed with `APP_ACCESS_TOKEN_SECRET` (HS256);
@@ -230,16 +236,19 @@ project or over-fragment modules without a concrete reason.
 (`return_date > departure_date`, max 90 days), `adults` (≥1), optional `children_ages`
 (each 0–17), `total_budget` (>0 or null), `currency` (`^[A-Z]{3}$`, default `EUR`),
 `interests`, `travel_pace` (`relaxed`/`moderate`/`packed`), `hotel_preferences`,
-`transport_preferences`, `additional_notes`, `telegram_chat_id` (optional; omit to skip
+`additional_notes`, `telegram_chat_id` (optional; omit to skip
 notification).
 
 ### `TravelPlan` response
 
 `request`, `flight_options`, `hotel_options`, `hotel_categories`, `weather`, `places`,
 `itinerary`, `estimated_total_cost`, `currency`, `selected_flight`, `selected_hotel`,
-`notes`. Lists may be empty/partial depending on what providers returned.
-`hotel_categories` is a `Budget`/`Comfort`/`Premium` grouping of the same
-`hotel_options` objects (all three keys always present; ranked by quality within each).
+`ai_recommended_hotel`, `notes`. Lists may be empty/partial depending on what providers
+returned. `hotel_categories` is a `Budget`/`Comfort`/`Premium` grouping of the same
+`hotel_options` objects (all three keys always present; ranked by quality within each,
+capped to `MAX_HOTELS_PER_CATEGORY` (5) for display while always keeping the selected and
+AI-recommended hotel visible). `ai_recommended_hotel` records the generation-time
+recommendation and does not change when `selected_hotel` is re-selected.
 
 - Round trips live on one `FlightOption` via `return_*` fields; outbound-only options are
   never presented as complete round trips.

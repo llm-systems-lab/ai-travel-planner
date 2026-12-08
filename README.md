@@ -277,6 +277,7 @@ cp .env.example .env
 | `LANGSMITH_API_KEY` | No | LangSmith API key (when tracing) |
 | `LANGSMITH_PROJECT` | No | LangSmith project name (when tracing) |
 | `TRACING_RUN_TYPE` | No | Classifies the run as `prod`, `smoke` or `pytest` (written only as the `run_type` metadata attribute). Set to `prod` on Render; the smoke scripts force `smoke` and the test suite forces `pytest`. Unset locally attaches nothing; an invalid value raises an error. |
+| `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins allowed to call the API (default `http://localhost:5173`). Add the deployed frontend origin (for example the Azure Static Web Apps URL) for production; no code change is needed. |
 
 ### Where to get the keys
 
@@ -475,6 +476,13 @@ Key points:
   applies). Hotel prices carry the currency the provider actually used, and `currency` is
   `null` rather than guessed when it cannot be established reliably. Hotel options may
   carry verified `images` (absolute URLs only) when the provider returned photos.
+- **`hotel_categories`** — the same hotels grouped into `Budget`/`Comfort`/`Premium` (all
+  three keys always present), ranked by quality within each and capped to 5 per category
+  for display. The selected hotel and the AI-recommended hotel are always kept visible;
+  the full, uncapped set stays in `hotel_options`.
+- **`ai_recommended_hotel`** — the hotel recommended when the plan was generated. It
+  stays fixed when you re-select a different hotel, so it is separate from
+  `selected_hotel`.
 - **`estimated_total_cost`** — the selected flight price plus the selected hotel total. It
   is `null` when either selected option or price is missing, or when the two prices are not
   both in the requested currency (no conversion is applied); `notes` explains why.

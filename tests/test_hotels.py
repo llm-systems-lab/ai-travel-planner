@@ -8,6 +8,7 @@ from typing import Any
 
 from travel_agent.hotels import (
     MAX_HOTELS,
+    MAX_HOTELS_PER_CATEGORY,
     STATUS_AVAILABLE,
     STATUS_FAILED,
     STATUS_NO_RESULTS,
@@ -727,6 +728,59 @@ def test_categorize_hotels_ranks_by_quality_within_category() -> None:
     for category in ("Budget", "Comfort", "Premium"):
         ordered = [scores[hotel.name] for hotel in groups[category]]
         assert ordered == sorted(ordered, reverse=True)
+
+
+def _identical_hotels(count: int) -> list[HotelOption]:
+    # Same quality and price => neutral scores => all land in one category
+    # (Comfort), in input order, which makes capping behaviour deterministic.
+    return [
+        make_hotel(f"H{index}", rating=4.0, hotel_class=4, review_count=100)
+        for index in range(count)
+    ]
+
+
+def test_categorize_hotels_caps_each_category_to_the_display_limit() -> None:
+    groups = categorize_hotels(
+        _identical_hotels(8), make_request(), limit=MAX_HOTELS_PER_CATEGORY
+    )
+
+    assert set(groups) == {"Budget", "Comfort", "Premium"}
+    assert len(groups["Comfort"]) == MAX_HOTELS_PER_CATEGORY
+
+
+def test_categorize_hotels_without_limit_keeps_every_hotel() -> None:
+    groups = categorize_hotels(_identical_hotels(8), make_request())
+
+    assert len(groups["Comfort"]) == 8
+
+
+def test_categorize_hotels_cap_preserves_rank_and_drops_lowest() -> None:
+    groups = categorize_hotels(_identical_hotels(7), make_request(), limit=5)
+
+    assert [hotel.name for hotel in groups["Comfort"]] == [
+        "H0",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+    ]
+
+
+def test_categorize_hotels_cap_never_drops_a_must_include_hotel() -> None:
+    hotels = _identical_hotels(7)
+    kept = hotels[6]
+
+    groups = categorize_hotels(
+        hotels, make_request(), limit=5, must_include=[kept]
+    )
+
+    comfort = groups["Comfort"]
+    assert len(comfort) == 5
+    assert kept in comfort
+    # The lowest-ranked shown hotel makes room for the must-keep one, and the
+    # ranked order is preserved.
+    assert hotels[4] not in comfort
+    assert [hotel.name for hotel in comfort] == ["H0", "H1", "H2", "H3", "H6"]
 
 
 # --- Stable hotel identifiers ------------------------------------------------

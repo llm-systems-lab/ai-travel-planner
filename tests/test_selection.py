@@ -7,7 +7,7 @@ import pytest
 
 from travel_agent.flights import flight_quality_scores
 from travel_agent.graph import nodes
-from travel_agent.hotels import group_hotels_by_budget
+from travel_agent.hotels import MAX_HOTELS_PER_CATEGORY, group_hotels_by_budget
 from travel_agent.schemas import FlightOption, HotelOption, TravelPlan, TravelRequest
 from travel_agent.selection import select_transport_options
 
@@ -744,3 +744,59 @@ def test_reselect_hotel_unknown_id_returns_none() -> None:
     )
 
     assert nodes.reselect_hotel(plan, "does-not-exist") is None
+
+
+# --- Category display cap + AI recommendation --------------------------------
+
+
+def test_build_travel_plan_caps_categories_and_records_ai_recommendation() -> None:
+    flight = round_trip("200")
+    hotels = [
+        make_hotel(
+            name=f"H{index}",
+            price_total="300",
+            rating=4.0,
+            hotel_class=4,
+            review_count=100,
+        )
+        for index in range(7)
+    ]
+    state = _state(budget=5000.0, flight=flight, hotels=hotels)
+    state["selected_flight"] = flight
+    state["selected_hotel"] = hotels[6]
+
+    plan = nodes.build_travel_plan(state)
+
+    # The recommendation is recorded separately from the current selection.
+    assert plan.ai_recommended_hotel is hotels[6]
+    # Every category is capped for display...
+    for category in plan.hotel_categories.values():
+        assert len(category) <= MAX_HOTELS_PER_CATEGORY
+    # ... yet the selected/recommended hotel stays visible in its category.
+    visible = [hotel for group in plan.hotel_categories.values() for hotel in group]
+    assert hotels[6] in visible
+    # The full set of search results is unchanged.
+    assert len(plan.hotel_options) == len(hotels)
+
+
+def test_reselect_hotel_keeps_ai_recommendation_while_changing_selection() -> None:
+    flight = round_trip("200")
+    cheap = make_hotel(
+        name="Cheap", price_total="100", rating=2.0, hotel_class=2, review_count=10
+    )
+    pricey = make_hotel(
+        name="Pricey", price_total="900", rating=5.0, hotel_class=5, review_count=2000
+    )
+    state = _state(budget=5000.0, flight=flight, hotels=[cheap, pricey])
+    state["selected_flight"] = flight
+    state["selected_hotel"] = cheap
+
+    plan = nodes.build_travel_plan(state)
+    assert plan.ai_recommended_hotel is cheap
+
+    updated = nodes.reselect_hotel(plan, pricey.id)
+
+    assert updated is not None
+    assert updated.selected_hotel is pricey
+    # Re-selecting moves the selection but never the AI recommendation.
+    assert updated.ai_recommended_hotel is cheap

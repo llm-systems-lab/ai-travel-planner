@@ -468,11 +468,12 @@ class TravelPlan(BaseModel):
     request: TravelRequest
     flight_options: list[FlightOption] = Field(default_factory=list)
     hotel_options: list[HotelOption] = Field(default_factory=list)
-    # Every parsed hotel grouped into ``Budget``/``Comfort``/``Premium``,
-    # ranked by quality within each category. All three categories are present;
-    # over-budget, unpriced and different-currency hotels are preserved here
-    # (never discarded). ``hotel_options`` holds the same hotels with the
-    # selected one first.
+    # Every parsed hotel grouped into ``Budget``/``Comfort``/``Premium`` and
+    # ranked by quality within each category. All three categories are present.
+    # Each category is capped to a small display limit, so a category may show
+    # fewer hotels than it has; the capped-out options remain in
+    # ``hotel_options``, which holds every parsed hotel with the selected one
+    # first (over-budget, unpriced and different-currency hotels included).
     hotel_categories: dict[HotelCategory, list[HotelOption]] = Field(
         default_factory=dict
     )
@@ -485,6 +486,11 @@ class TravelPlan(BaseModel):
     # breakdown uses exactly the same options (never re-derived from the lists).
     selected_flight: FlightOption | None = None
     selected_hotel: HotelOption | None = None
+    # The hotel the system recommended when the plan was generated (the Selection
+    # Agent's choice, or the deterministic fallback). It stays fixed when the
+    # user later re-selects a different hotel, so the "AI Recommended" badge never
+    # follows the current ``selected_hotel``.
+    ai_recommended_hotel: HotelOption | None = None
     notes: list[str] = Field(default_factory=list)
 
 

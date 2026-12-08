@@ -50,7 +50,6 @@ def test_valid_request_with_required_fields_only() -> None:
     assert request.interests == []
     assert request.travel_pace == "moderate"
     assert request.hotel_preferences == []
-    assert request.transport_preferences == []
     assert request.additional_notes is None
 
 
@@ -63,7 +62,6 @@ def test_valid_request_with_all_optional_fields() -> None:
         interests=["museums", "food"],
         travel_pace="packed",
         hotel_preferences=["central", "quiet"],
-        transport_preferences=["train"],
         additional_notes="Window seats please.",
     )
 
@@ -73,7 +71,6 @@ def test_valid_request_with_all_optional_fields() -> None:
     assert request.interests == ["museums", "food"]
     assert request.travel_pace == "packed"
     assert request.hotel_preferences == ["central", "quiet"]
-    assert request.transport_preferences == ["train"]
     assert request.additional_notes == "Window seats please."
 
 
@@ -227,7 +224,7 @@ def test_invalid_travel_pace() -> None:
 
 @pytest.mark.parametrize(
     "field",
-    ["interests", "hotel_preferences", "transport_preferences"],
+    ["interests", "hotel_preferences"],
 )
 def test_empty_preference_or_interest_items(field: str) -> None:
     with pytest.raises(ValidationError):

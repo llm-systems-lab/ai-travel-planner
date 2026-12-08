@@ -6,6 +6,7 @@ Hotels; no LLM and no extra API calls.
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -69,6 +70,11 @@ _CATEGORY_PREMIUM_THRESHOLD = 0.62
 _CATEGORY_COMFORT_THRESHOLD = 0.38
 # Above the reference budget, price position saturates at +50% over budget.
 _CATEGORY_OVER_BUDGET_SATURATION = Decimal("0.5")
+
+# Presentation cap for each hotel category. The full set is always kept in
+# ``hotel_options``; this only limits how many are grouped for display, so a
+# long category never overwhelms the response.
+MAX_HOTELS_PER_CATEGORY = 5
 
 # Only unambiguous symbols are mapped here. ``$`` is deliberately excluded
 # because it is shared by USD, CAD, AUD, NZD, HKD, SGD and others, so a bare
@@ -502,12 +508,44 @@ def _category_price_position(
     return _relative_price_position(hotel, bounds)
 
 
+def _cap_category(
+    hotels: list[HotelOption], limit: int, must_keep: set[str]
+) -> list[HotelOption]:
+    """Limit a ranked category to ``limit`` hotels, keeping ranked order.
+
+    The highest-ranked hotels are kept, but a hotel whose id is in ``must_keep``
+    is never dropped: when one ranks below the cut it replaces the lowest-ranked
+    hotel currently shown (that is not itself a must-keep), so the category still
+    shows at most ``limit`` hotels.
+    """
+    if limit <= 0 or len(hotels) <= limit:
+        return hotels
+    shown = set(range(limit))
+    for index in range(limit, len(hotels)):
+        hotel = hotels[index]
+        if hotel.id not in must_keep or any(
+            hotels[slot].id == hotel.id for slot in shown
+        ):
+            continue
+        droppable = sorted(
+            (slot for slot in shown if hotels[slot].id not in must_keep),
+            reverse=True,
+        )
+        if not droppable:
+            break
+        shown.discard(droppable[0])
+        shown.add(index)
+    return [hotels[index] for index in sorted(shown)]
+
+
 def categorize_hotels(
     hotels: list[HotelOption],
     request: TravelRequest,
     places: list[Place] | None = None,
     city_centre: tuple[float, float] | None = None,
     reference_budget: Decimal | None = None,
+    limit: int | None = None,
+    must_include: Iterable[HotelOption] = (),
 ) -> dict[str, list[HotelOption]]:
     """Group hotels into ``Budget``, ``Comfort`` and ``Premium`` categories.
 
@@ -518,6 +556,12 @@ def categorize_hotels(
     currency when no budget is comparable), so an over-budget hotel is only
     ``Premium`` when its quality supports it. Hotels are ranked by quality within
     each category. All three categories are always present (possibly empty).
+
+    When ``limit`` is set each category is capped to that many hotels, preserving
+    the ranked order; a hotel in ``must_include`` (e.g. the selected and the
+    AI-recommended hotel) is never capped out of its category, replacing the
+    lowest-ranked shown hotel instead so the cap is still respected. The full,
+    uncapped set stays in ``hotel_options``.
     """
     groups: dict[str, list[HotelOption]] = {
         category: [] for category in HOTEL_CATEGORY_ORDER
@@ -546,10 +590,14 @@ def categorize_hotels(
             category = "Budget"
         entries.append((category, index, hotel, quality[index]))
 
+    must_keep = {hotel.id for hotel in must_include}
     for category in HOTEL_CATEGORY_ORDER:
         members = [entry for entry in entries if entry[0] == category]
         members.sort(key=lambda entry: (-entry[3], entry[1]))
-        groups[category] = [entry[2] for entry in members]
+        ranked = [entry[2] for entry in members]
+        if limit is not None:
+            ranked = _cap_category(ranked, limit, must_keep)
+        groups[category] = ranked
 
     return groups
 
