@@ -104,6 +104,24 @@ def test_build_mcp_configs_target_both_servers() -> None:
     assert "travel_agent.mcp_servers.travel_conditions.server" in conditions["args"]
 
 
+def test_conditions_config_passes_infoplaza_key_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INFOPLAZA_API_KEY", "secret-weather-key")
+    monkeypatch.setenv("GEOAPIFY_API_KEY", "secret-discovery-key")
+    destination.get_settings.cache_clear()
+    try:
+        discovery = build_discovery_mcp_config()["mcpServers"][TRAVEL_DISCOVERY_SERVER]
+        conditions = build_conditions_mcp_config()["mcpServers"][
+            TRAVEL_CONDITIONS_SERVER
+        ]
+    finally:
+        destination.get_settings.cache_clear()
+
+    assert conditions["env"]["INFOPLAZA_API_KEY"] == "secret-weather-key"
+    assert "INFOPLAZA_API_KEY" not in discovery["env"]
+
+
 def test_expected_tool_names() -> None:
     assert set(EXPECTED_TOOL_NAMES) == {
         "geocode",

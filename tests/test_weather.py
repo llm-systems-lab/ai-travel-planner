@@ -1,9 +1,11 @@
 """Offline tests for deterministic weather handling (no external calls)."""
 
 import json
-from datetime import date
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from travel_agent.graph import nodes
@@ -17,6 +19,8 @@ from travel_agent.weather import (
     weather_notes,
 )
 
+_TIMEZONE = "Europe/London"
+
 
 def _request() -> TravelRequest:
     return TravelRequest(
@@ -28,21 +32,30 @@ def _request() -> TravelRequest:
     )
 
 
+def _epoch(iso: str) -> int:
+    day = date.fromisoformat(iso)
+    return int(
+        datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(_TIMEZONE)).timestamp()
+    )
+
+
 def _payload(dates: list[str]) -> dict[str, Any]:
-    count = len(dates)
     return {
         "latitude": 51.5074,
         "longitude": -0.1278,
-        "timezone": "Europe/London",
-        "daily": {
-            "time": dates,
-            "weather_code": list(range(1, count + 1)),
-            "temperature_2m_max": [9.0 + index for index in range(count)],
-            "temperature_2m_min": [3.0 + index for index in range(count)],
-            "precipitation_probability_max": [20 + index for index in range(count)],
-            "precipitation_sum": [0.1 * index for index in range(count)],
-            "wind_speed_10m_max": [15.0 + index for index in range(count)],
-        },
+        "timezone": _TIMEZONE,
+        "daily": [
+            {
+                "time": _epoch(iso),
+                "iconExtended": f"CODE{index + 1}",
+                "temperatureHigh": 9.0 + index,
+                "temperatureLow": 3.0 + index,
+                "precipProbability": 0.2 + 0.01 * index,
+                "precipIntensity": 0.1 * index,
+                "windSpeed": 4.0 + index,
+            }
+            for index, iso in enumerate(dates)
+        ],
     }
 
 
@@ -262,46 +275,29 @@ def test_format_plan_with_itinerary_still_works() -> None:
     assert "Itinerary:" in text
 
 
-def test_weather_code_descriptions() -> None:
-    from travel_agent.weather import weather_code_description
+def test_extract_weather_maps_icon_code_probability_and_wind() -> None:
+    extraction = extract_weather(_messages(_payload(["2026-12-15", "2026-12-16"])))
 
-    expected = {
-        0: "Clear sky",
-        1: "Mainly clear",
-        2: "Partly cloudy",
-        3: "Overcast",
-        45: "Fog",
-        51: "Light drizzle",
-        56: "Light freezing drizzle",
-        61: "Slight rain",
-        66: "Light freezing rain",
-        71: "Slight snowfall",
-        77: "Snow grains",
-        80: "Slight rain showers",
-        85: "Slight snow showers",
-        95: "Thunderstorm",
-        96: "Thunderstorm with slight hail",
-    }
-    for code, description in expected.items():
-        assert weather_code_description(code) == description
+    assert extraction.forecast is not None
+    first = extraction.forecast.days[0]
+    assert first.icon_code == "CODE1"
+    assert first.condition is None
+    assert first.weather_code is None
+    assert first.precipitation_probability == pytest.approx(20.0)
+    assert first.precipitation_intensity == pytest.approx(0.0)
+    assert first.wind_speed_max == pytest.approx(4.0 * 3.6)
 
 
-def test_weather_code_unknown_and_missing() -> None:
-    from travel_agent.weather import weather_code_description
-
-    assert weather_code_description(None) is None
-    assert weather_code_description(999) is None
-
-
-def test_format_plan_includes_condition_and_numbers() -> None:
+def test_format_plan_hides_raw_icon_code() -> None:
     plan = _plan(
         [
             DailyWeather(
                 date=date(2026, 12, 15),
-                weather_code=2,
+                icon_code="A004D",
                 temperature_min=3.0,
                 temperature_max=9.0,
                 precipitation_probability=20.0,
+                precipitation_intensity=0.5,
                 wind_speed_max=15.0,
             )
         ]
@@ -309,42 +305,47 @@ def test_format_plan_includes_condition_and_numbers() -> None:
 
     text = nodes._format_plan(plan)
 
-    assert "Partly cloudy" in text
+    assert "A004D" not in text
     assert "3 to 9 °C" in text
     assert "20% precipitation" in text
+    assert "0.5 mm/h" in text
     assert "wind 15 km/h" in text
 
 
-def test_format_plan_omits_unknown_condition() -> None:
-    plan = _plan(
-        [DailyWeather(date=date(2026, 12, 15), weather_code=999, temperature_max=9.0)]
-    )
+def test_format_plan_omits_missing_condition() -> None:
+    plan = _plan([DailyWeather(date=date(2026, 12, 15), temperature_max=9.0)])
 
     text = nodes._format_plan(plan)
 
     assert "- 2026-12-15: up to 9 °C" in text
-    assert "999" not in text
 
 
 def test_format_plan_only_shows_trip_dates() -> None:
     plan = _plan(
         [
-            DailyWeather(date=date(2026, 12, 14), weather_code=0, temperature_max=5.0),
-            DailyWeather(date=date(2026, 12, 15), weather_code=0, temperature_max=9.0),
-            DailyWeather(date=date(2026, 12, 18), weather_code=0, temperature_max=6.0),
+            DailyWeather(
+                date=date(2026, 12, 14), icon_code="A004D", temperature_max=5.0
+            ),
+            DailyWeather(
+                date=date(2026, 12, 15), icon_code="A004D", temperature_max=9.0
+            ),
+            DailyWeather(
+                date=date(2026, 12, 18), icon_code="A004D", temperature_max=6.0
+            ),
         ]
     )
 
     text = nodes._format_plan(plan)
 
-    assert "- 2026-12-15: Clear sky, up to 9 °C" in text
+    assert "- 2026-12-15: up to 9 °C" in text
+    assert "A004D" not in text
     assert "2026-12-14" not in text
     assert "2026-12-18" not in text
 
 
 def test_format_plan_omits_weather_when_no_trip_dates_covered() -> None:
     plan = _plan(
-        [DailyWeather(date=date(2026, 12, 20), weather_code=0, temperature_max=5.0)]
+        [DailyWeather(date=date(2026, 12, 20), icon_code="A", temperature_max=5.0)]
     )
 
     text = nodes._format_plan(plan)
@@ -355,13 +356,14 @@ def test_format_plan_omits_weather_when_no_trip_dates_covered() -> None:
 
 def test_format_plan_partial_coverage_shows_only_covered_trip_dates() -> None:
     plan = _plan(
-        [DailyWeather(date=date(2026, 12, 15), weather_code=61, temperature_max=9.0)]
+        [DailyWeather(date=date(2026, 12, 15), icon_code="C001D", temperature_max=9.0)]
     )
 
     text = nodes._format_plan(plan)
 
     assert "Weather:" in text
-    assert "- 2026-12-15: Slight rain, up to 9 °C" in text
+    assert "- 2026-12-15: up to 9 °C" in text
+    assert "C001D" not in text
     assert "- 2026-12-16" not in text
     assert "- 2026-12-17" not in text
 

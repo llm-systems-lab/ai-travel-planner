@@ -71,7 +71,7 @@ run as separate subprocesses over **stdio**.
 |---|---|---|---|
 | Travel Search | `mcp_servers/travel_search/server.py` | `search_flights`, `search_hotels` | SerpApi |
 | Travel Discovery | `mcp_servers/travel_discovery/server.py` | `geocode`, `search_airports`, `search_places` | Geoapify |
-| Travel Conditions | `mcp_servers/travel_conditions/server.py` | `get_weather_forecast` | Open-Meteo |
+| Travel Conditions | `mcp_servers/travel_conditions/server.py` | `get_weather_forecast` | Infoplaza |
 | Travel Geography | `mcp_servers/travel_geography/server.py` | `get_directions`, `get_distance_matrix` | OpenRouteService |
 | Travel Notification | `mcp_servers/travel_notification/server.py` | `send_travel_plan` | Telegram Bot API |
 
@@ -132,7 +132,7 @@ src/travel_agent/
     agents/            transport.py, destination.py, itinerary.py, selection.py
     api/               routes.py (REST), streaming.py (SSE), auth.py (access tokens)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
-    integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
+    integrations/      serpapi/, geoapify/, openrouteservice/, infoplaza/, telegram/
     db/                base.py, models.py (Trip), engine.py, repository.py, dependencies.py
                        (async SQLAlchemy persistence for saved trips)
     mcp_client/        client.py  (async stdio MCP client)
@@ -259,8 +259,10 @@ notification).
   codes.
 - **OpenRouteService** — walking directions and distance matrices for itinerary grouping
   and validation; prefer a distance matrix over many single-route calls.
-- **Open-Meteo** — weather forecasts, no API key. Forecast horizon is limited; never claim
-  coverage outside it (`forecast_available: false` instead).
+- **Infoplaza** — daily weather forecasts (Weather Forecast API) for the Travel Conditions
+  MCP server only, using `INFOPLAZA_API_KEY` (sent as `X-API-Key`). The forecast always
+  starts from now and the daily horizon maxes out at 15 days; never claim coverage outside
+  it (`forecast_available: false` instead).
 - **Telegram Bot API** — delivers the completed plan (split by message length). One
   notification per request; the token is server-side only.
 - **LangSmith** — optional tracing, classified via `TRACING_RUN_TYPE`.
@@ -279,6 +281,7 @@ truth for names. Never commit `.env` or secrets.
 | `SERPAPI_API_KEY` | Yes | Flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geocoding, places, airports |
 | `OPENROUTESERVICE_API_KEY` | Yes | Directions and distance matrices |
+| `INFOPLAZA_API_KEY` | Yes | Infoplaza weather forecast (Travel Conditions MCP server only; sent as `X-API-Key`) |
 | `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token (server-side only) |
 | `TELEGRAM_CHAT_ID` | No | Default chat for scripts/server runs only; **not** an API fallback |
 | `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins (default `http://localhost:5173`) |

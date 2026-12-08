@@ -163,12 +163,14 @@ def build_discovery_mcp_config() -> dict[str, Any]:
 def build_conditions_mcp_config() -> dict[str, Any]:
     """MCPAdapter config for the Travel Conditions server.
 
-    Open-Meteo needs no API key, so no secret is passed to this server.
+    The Infoplaza API key is passed to this server only, via its process
+    environment; it is never logged and reaches no other server.
     """
+    settings = get_settings()
     return _server_config(
         TRAVEL_CONDITIONS_SERVER,
         "travel_agent.mcp_servers.travel_conditions.server",
-        {},
+        {"INFOPLAZA_API_KEY": settings.infoplaza_api_key},
     )
 
 

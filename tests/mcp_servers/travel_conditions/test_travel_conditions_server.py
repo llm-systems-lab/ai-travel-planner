@@ -1,13 +1,15 @@
 """Tests for the Travel Conditions MCP server."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from mcp.server.mcpserver import Context
 
-from travel_agent.integrations.open_meteo import OpenMeteoError
+from travel_agent.integrations.infoplaza import InfoplazaError
+from travel_agent.mcp_servers.travel_conditions import server as conditions
 from travel_agent.mcp_servers.travel_conditions.server import (
     MAX_FORECAST_DAYS,
     get_weather_forecast,
@@ -29,6 +31,12 @@ def _context(client: Any) -> Context[Any]:
     return cast("Context[Any]", _FakeContext(client))
 
 
+def _epoch(day: date, timezone: str) -> int:
+    return int(
+        datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(timezone)).timestamp()
+    )
+
+
 @pytest.mark.asyncio
 async def test_tool_is_registered() -> None:
     names = {tool.name for tool in await server.list_tools()}
@@ -45,32 +53,32 @@ async def test_tool_schema_excludes_context() -> None:
 @pytest.mark.asyncio
 async def test_get_weather_forecast_calls_client() -> None:
     client = AsyncMock()
-    client.get_forecast.return_value = {"daily": {"time": []}}
+    client.get_forecast.return_value = {"daily": []}
     ctx = _context(client)
 
     result = await get_weather_forecast(ctx=ctx, latitude=52.52, longitude=13.41)
 
-    assert result == {"daily": {"time": []}}
-    client.get_forecast.assert_awaited_once_with(52.52, 13.41, 7)
+    assert result == {"daily": []}
+    client.get_forecast.assert_awaited_once_with(52.52, 13.41, max_daily=7)
 
 
 @pytest.mark.asyncio
 async def test_get_weather_forecast_custom_days() -> None:
     client = AsyncMock()
-    client.get_forecast.return_value = {"daily": {"time": []}}
+    client.get_forecast.return_value = {"daily": []}
     ctx = _context(client)
 
     await get_weather_forecast(
         ctx=ctx, latitude=52.52, longitude=13.41, forecast_days=3
     )
 
-    client.get_forecast.assert_awaited_once_with(52.52, 13.41, 3)
+    client.get_forecast.assert_awaited_once_with(52.52, 13.41, max_daily=3)
 
 
 @pytest.mark.asyncio
 async def test_get_weather_forecast_error_is_wrapped() -> None:
     client = AsyncMock()
-    client.get_forecast.side_effect = OpenMeteoError("Open-Meteo returned HTTP 400.")
+    client.get_forecast.side_effect = InfoplazaError("Infoplaza returned HTTP 400.")
     ctx = _context(client)
 
     with pytest.raises(RuntimeError, match="Weather forecast request failed"):
@@ -83,43 +91,47 @@ async def test_get_weather_forecast_prunes_metadata() -> None:
     client.get_forecast.return_value = {
         "latitude": 52.52,
         "longitude": 13.41,
-        "generationtime_ms": 0.5,
-        "utc_offset_seconds": 3600,
+        "location": "Berlin",
+        "country": "DE",
         "timezone": "Europe/Berlin",
-        "timezone_abbreviation": "CET",
-        "elevation": 34.0,
-        "daily_units": {"time": "iso8601", "temperature_2m_max": "°C"},
-        "daily": {
-            "time": ["2026-12-15"],
-            "weather_code": [1],
-            "temperature_2m_max": [9.0],
-            "temperature_2m_min": [3.0],
-            "precipitation_probability_max": [20],
-            "precipitation_sum": [0.0],
-            "wind_speed_10m_max": [15.0],
-            "sunrise": ["2026-12-15T08:00"],
-        },
+        "currently": {"temperature": 5},
+        "daily": [
+            {
+                "time": 1788300000,
+                "icon": "A",
+                "iconExtended": "A004D",
+                "temperatureHigh": 9.0,
+                "temperatureLow": 3.0,
+                "precipProbability": 0.2,
+                "precipIntensity": 0.0,
+                "windSpeed": 4.2,
+                "humidity": 0.7,
+                "uvIndex": 1,
+            }
+        ],
+        "hourly": [{"time": 1788300000}],
     }
     ctx = _context(client)
 
     result = await get_weather_forecast(ctx=ctx, latitude=52.52, longitude=13.41)
 
     assert set(result) == {"latitude", "longitude", "timezone", "daily"}
-    assert set(result["daily"]) == {
+    assert set(result["daily"][0]) == {
         "time",
-        "weather_code",
-        "temperature_2m_max",
-        "temperature_2m_min",
-        "precipitation_probability_max",
-        "precipitation_sum",
-        "wind_speed_10m_max",
+        "icon",
+        "iconExtended",
+        "temperatureHigh",
+        "temperatureLow",
+        "precipProbability",
+        "precipIntensity",
+        "windSpeed",
     }
 
 
 @pytest.mark.asyncio
-async def test_get_weather_forecast_passes_explicit_trip_dates() -> None:
+async def test_get_weather_forecast_sizes_horizon_for_trip_dates() -> None:
     client = AsyncMock()
-    client.get_forecast.return_value = {"daily": {"time": []}}
+    client.get_forecast.return_value = {"daily": []}
     ctx = _context(client)
 
     await get_weather_forecast(
@@ -131,29 +143,65 @@ async def test_get_weather_forecast_passes_explicit_trip_dates() -> None:
     )
 
     client.get_forecast.assert_awaited_once_with(
-        52.52, 13.41, start_date=date(2026, 12, 8), end_date=date(2026, 12, 16)
+        52.52, 13.41, max_daily=conditions._days_until(date(2026, 12, 16))
     )
 
 
 @pytest.mark.asyncio
 async def test_get_weather_forecast_filters_to_trip_window() -> None:
+    timezone = "Europe/London"
+    dates = [
+        date(2026, 12, 7),
+        date(2026, 12, 8),
+        date(2026, 12, 16),
+        date(2026, 12, 17),
+    ]
+    client = AsyncMock()
+    client.get_forecast.return_value = {
+        "latitude": 51.5,
+        "longitude": -0.13,
+        "timezone": timezone,
+        "daily": [
+            {
+                "time": _epoch(day, timezone),
+                "iconExtended": f"CODE{index}",
+                "temperatureHigh": 9.0 + index,
+            }
+            for index, day in enumerate(dates)
+        ],
+    }
+    ctx = _context(client)
+
+    result = await get_weather_forecast(
+        ctx=ctx,
+        latitude=51.5,
+        longitude=-0.13,
+        start_date="2026-12-08",
+        end_date="2026-12-16",
+    )
+
+    assert result["daily"] == [
+        {
+            "time": _epoch(date(2026, 12, 8), timezone),
+            "iconExtended": "CODE1",
+            "temperatureHigh": 10.0,
+        },
+        {
+            "time": _epoch(date(2026, 12, 16), timezone),
+            "iconExtended": "CODE2",
+            "temperatureHigh": 11.0,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_weather_forecast_no_days_returns_no_days() -> None:
     client = AsyncMock()
     client.get_forecast.return_value = {
         "latitude": 52.52,
         "longitude": 13.41,
-        "timezone": "Europe/London",
-        "daily": {
-            "time": [
-                "2026-12-07",
-                "2026-12-08",
-                "2026-12-09",
-                "2026-12-16",
-                "2026-12-17",
-            ],
-            "weather_code": [1, 2, 3, 4, 5],
-            "temperature_2m_max": [1.0, 2.0, 3.0, 4.0, 5.0],
-            "sunrise": ["a", "b", "c", "d", "e"],
-        },
+        "timezone": "Europe/Berlin",
+        "daily": [],
     }
     ctx = _context(client)
 
@@ -165,29 +213,7 @@ async def test_get_weather_forecast_filters_to_trip_window() -> None:
         end_date="2026-12-16",
     )
 
-    assert result["daily"]["time"] == ["2026-12-08", "2026-12-09", "2026-12-16"]
-    assert result["daily"]["weather_code"] == [2, 3, 4]
-    assert result["daily"]["temperature_2m_max"] == [2.0, 3.0, 4.0]
-
-
-@pytest.mark.asyncio
-async def test_get_weather_forecast_out_of_horizon_returns_no_days() -> None:
-    client = AsyncMock()
-    client.get_forecast.side_effect = OpenMeteoError(
-        "Open-Meteo error: Parameter 'start_date' is out of allowed range "
-        "from 1940-01-01 to 2026-12-10"
-    )
-    ctx = _context(client)
-
-    result = await get_weather_forecast(
-        ctx=ctx,
-        latitude=52.52,
-        longitude=13.41,
-        start_date="2026-12-08",
-        end_date="2026-12-16",
-    )
-
-    assert result == {"daily": {"time": []}}
+    assert result["daily"] == []
 
 
 @pytest.mark.asyncio
@@ -234,11 +260,13 @@ async def test_get_weather_forecast_rejects_out_of_range_forecast_days(
 @pytest.mark.asyncio
 async def test_get_weather_forecast_accepts_boundary_forecast_days() -> None:
     client = AsyncMock()
-    client.get_forecast.return_value = {"daily": {"time": []}}
+    client.get_forecast.return_value = {"daily": []}
     ctx = _context(client)
 
     await get_weather_forecast(
         ctx=ctx, latitude=52.52, longitude=13.41, forecast_days=MAX_FORECAST_DAYS
     )
 
-    client.get_forecast.assert_awaited_once_with(52.52, 13.41, MAX_FORECAST_DAYS)
+    client.get_forecast.assert_awaited_once_with(
+        52.52, 13.41, max_daily=MAX_FORECAST_DAYS
+    )

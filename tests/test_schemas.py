@@ -390,6 +390,7 @@ def valid_weather() -> WeatherForecast:
         days=[
             DailyWeather(
                 date=date(2026, 6, 1),
+                icon_code="A004D",
                 weather_code=1,
                 temperature_max=25.0,
                 temperature_min=15.0,
@@ -501,12 +502,15 @@ def test_valid_weather_forecast() -> None:
     assert weather.forecast_available is True
     assert len(weather.days) == 1
     assert weather.days[0].weather_code == 1
+    assert weather.days[0].icon_code == "A004D"
     assert weather.days[0].precipitation_probability == 10.0
 
 
 def test_daily_weather_optional_fields_default() -> None:
     day = DailyWeather(date=date(2026, 6, 1))
 
+    assert day.condition is None
+    assert day.icon_code is None
     assert day.weather_code is None
     assert day.temperature_max is None
     assert day.temperature_min is None
