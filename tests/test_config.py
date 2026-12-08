@@ -14,7 +14,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_env == "development"
     assert settings.log_level == "INFO"
     assert settings.open_router_api_key is None
-    assert settings.open_router_model == "z-ai/glm-5.3-flash"
+    assert settings.open_router_model == "deepseek/deepseek-v4.1-flash"
     assert settings.open_router_base_url == "https://openrouter.ai/api/v1"
 
 

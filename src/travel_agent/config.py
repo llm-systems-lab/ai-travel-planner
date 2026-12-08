@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # no fallback provider. The model name and base URL default to the
     # configured OpenRouter endpoint but can be overridden via the environment.
     open_router_api_key: str | None = None
-    open_router_model: str = "z-ai/glm-5.3-flash"
+    open_router_model: str = "deepseek/deepseek-v4.1-flash"
     open_router_base_url: str = "https://openrouter.ai/api/v1"
 
     # Travel data APIs
@@ -37,9 +37,6 @@ class Settings(BaseSettings):
     geoapify_api_key: str | None = None
     openrouteservice_api_key: str | None = None
     infoplaza_api_key: str | None = None
-    google_maps_api_key: str | None = None
-    amadeus_api_key: str | None = None
-    amadeus_api_secret: str | None = None
 
     # Telegram
     telegram_bot_token: str | None = None

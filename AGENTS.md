@@ -262,7 +262,7 @@ recommendation and does not change when `selected_hotel` is re-selected.
 ## External services
 
 - **OpenRouter** — the single LLM provider for all four agents, via an OpenAI-compatible
-  `ChatOpenAI` client (model from `OPEN_ROUTER_MODEL`, default `z-ai/glm-5.3-flash`). There
+  `ChatOpenAI` client (model from `OPEN_ROUTER_MODEL`, default `deepseek/deepseek-v4.1-flash`). There
   is no fallback provider. Rate limits/quotas apply; throttling degrades a branch to a
   partial result with a note rather than failing the whole plan.
 - **SerpApi** — Google Flights and Google Hotels only. Do **not** use it for attractions or
@@ -293,7 +293,7 @@ truth for names. Never commit `.env` or secrets.
 | Variable | Required | Purpose |
 |---|---|---|
 | `OPEN_ROUTER_API_KEY` | Yes | OpenRouter key; the single LLM provider for all agents |
-| `OPEN_ROUTER_MODEL` | No | Model name (default `z-ai/glm-5.3-flash`) |
+| `OPEN_ROUTER_MODEL` | No | Model name (default `deepseek/deepseek-v4.1-flash`) |
 | `OPEN_ROUTER_BASE_URL` | No | OpenRouter endpoint (default `https://openrouter.ai/api/v1`) |
 | `SERPAPI_API_KEY` | Yes | Flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geocoding, places, airports |

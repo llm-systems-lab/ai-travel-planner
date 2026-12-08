@@ -198,7 +198,7 @@ servers run as separate subprocesses using stdio transport.
 ### External integrations
 
 - **OpenRouter** — the single LLM provider for all four agents via an OpenAI-compatible
-  client (model from `OPEN_ROUTER_MODEL`, default `z-ai/glm-5.3-flash`). There is no
+  client (model from `OPEN_ROUTER_MODEL`, default `deepseek/deepseek-v4.1-flash`). There is no
   fallback provider.
 - **SerpApi** — Google Flights and Google Hotels.
 - **Geoapify** — geocoding and place search (attractions, historic sights, museums,
@@ -263,7 +263,7 @@ cp .env.example .env
 | Variable | Required | Purpose |
 |---|---|---|
 | `OPEN_ROUTER_API_KEY` | Yes | OpenRouter API key; the single LLM provider for all four agents |
-| `OPEN_ROUTER_MODEL` | No | Model name (default: `z-ai/glm-5.3-flash`) |
+| `OPEN_ROUTER_MODEL` | No | Model name (default: `deepseek/deepseek-v4.1-flash`) |
 | `OPEN_ROUTER_BASE_URL` | No | OpenRouter endpoint (default: `https://openrouter.ai/api/v1`) |
 | `SERPAPI_API_KEY` | Yes | SerpApi key for flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geoapify key for geocoding, places, and airports |

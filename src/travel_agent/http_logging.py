@@ -44,9 +44,6 @@ def _configured_secrets() -> tuple[str, ...]:
         settings.geoapify_api_key,
         settings.openrouteservice_api_key,
         settings.infoplaza_api_key,
-        settings.google_maps_api_key,
-        settings.amadeus_api_key,
-        settings.amadeus_api_secret,
         settings.telegram_bot_token,
         settings.telegram_chat_id,
     )

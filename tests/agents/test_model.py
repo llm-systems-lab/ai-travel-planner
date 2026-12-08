@@ -15,7 +15,7 @@ from travel_agent.config import Settings
 def make_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "open_router_api_key": "test-key",
-        "open_router_model": "z-ai/glm-5.3-flash",
+        "open_router_model": "deepseek/deepseek-v4.1-flash",
         "open_router_base_url": "https://openrouter.ai/api/v1",
     }
     base.update(overrides)
@@ -30,7 +30,7 @@ def test_build_chat_model_uses_configured_settings() -> None:
     model = build_chat_model(make_settings())
 
     assert isinstance(model, ChatOpenAI)
-    assert model.model_name == "z-ai/glm-5.3-flash"
+    assert model.model_name == "deepseek/deepseek-v4.1-flash"
     assert model.openai_api_base == "https://openrouter.ai/api/v1"
 
 
@@ -54,7 +54,7 @@ def test_build_chat_model_defaults_to_cached_settings(
     model = build_chat_model()
 
     assert isinstance(model, ChatOpenAI)
-    assert model.model_name == "z-ai/glm-5.3-flash"
+    assert model.model_name == "deepseek/deepseek-v4.1-flash"
 
 
 def test_build_chat_model_requires_api_key(
