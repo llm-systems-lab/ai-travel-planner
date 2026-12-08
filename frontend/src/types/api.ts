@@ -46,6 +46,19 @@ export interface TravelRequest {
   telegram_chat_id?: string | null
 }
 
+/** One leg of a flight direction (a single departure/arrival pair). */
+export interface FlightSegment {
+  airline: string | null
+  flight_number: string | null
+  departure_airport: string | null
+  arrival_airport: string | null
+  /** ISO datetime. */
+  departure_at: string | null
+  /** ISO datetime. */
+  arrival_at: string | null
+  duration_minutes: number | null
+}
+
 export interface FlightOption {
   airline: string
   flight_number: string | null
@@ -61,6 +74,11 @@ export interface FlightOption {
   price: string
   currency: string
   booking_url: string | null
+  /**
+   * Individual legs of the outbound direction, in order. Absent on plans saved
+   * before the backend exposed segments, so consumers must tolerate `undefined`.
+   */
+  segments?: FlightSegment[]
   return_airline: string | null
   return_flight_number: string | null
   return_departure_airport: string | null
@@ -69,6 +87,11 @@ export interface FlightOption {
   return_arrival_at: string | null
   return_duration_minutes: number | null
   return_stops: number | null
+  /**
+   * Individual legs of the return direction, in order. Absent on plans saved
+   * before the backend exposed segments.
+   */
+  return_segments?: FlightSegment[]
 }
 
 export interface HotelOption {

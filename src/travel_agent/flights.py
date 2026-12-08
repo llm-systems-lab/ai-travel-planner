@@ -110,6 +110,35 @@ def _integer(value: Any) -> int | None:
     return int(value)
 
 
+def _segment(leg: Any) -> dict[str, Any] | None:
+    """Parse one SerpApi flight leg into a segment, tolerating missing fields."""
+    if not isinstance(leg, dict):
+        return None
+    departure = leg.get("departure_airport")
+    arrival = leg.get("arrival_airport")
+    departure = departure if isinstance(departure, dict) else {}
+    arrival = arrival if isinstance(arrival, dict) else {}
+    departure_id = departure.get("id")
+    arrival_id = arrival.get("id")
+    airline = leg.get("airline")
+    flight_number = leg.get("flight_number")
+    return {
+        "airline": airline if isinstance(airline, str) and airline else None,
+        "flight_number": (
+            flight_number if isinstance(flight_number, str) and flight_number else None
+        ),
+        "departure_airport": (
+            departure_id if isinstance(departure_id, str) and departure_id else None
+        ),
+        "arrival_airport": (
+            arrival_id if isinstance(arrival_id, str) and arrival_id else None
+        ),
+        "departure_at": _parse_datetime(departure.get("time")),
+        "arrival_at": _parse_datetime(arrival.get("time")),
+        "duration_minutes": _integer(leg.get("duration")),
+    }
+
+
 def _direction(option: Any) -> dict[str, Any] | None:
     """Parse one direction (outbound or return) from a SerpApi option."""
     if not isinstance(option, dict):
@@ -154,6 +183,9 @@ def _direction(option: Any) -> dict[str, Any] | None:
         return None
 
     flight_number = first.get("flight_number")
+    segments = [
+        segment for segment in (_segment(leg) for leg in legs) if segment is not None
+    ]
     return {
         "airline": airline,
         "flight_number": flight_number if isinstance(flight_number, str) else None,
@@ -163,6 +195,7 @@ def _direction(option: Any) -> dict[str, Any] | None:
         "arrival_at": arrival_at,
         "duration_minutes": duration,
         "stops": max(len(legs) - 1, 0),
+        "segments": segments,
     }
 
 
@@ -196,6 +229,7 @@ def _build_option(
             stops=outbound["stops"],
             price=Decimal(str(raw_price)),
             currency=currency,
+            segments=outbound["segments"],
             return_airline=return_leg["airline"] if return_leg else None,
             return_flight_number=return_leg["flight_number"] if return_leg else None,
             return_departure_airport=(
@@ -210,6 +244,7 @@ def _build_option(
                 return_leg["duration_minutes"] if return_leg else None
             ),
             return_stops=return_leg["stops"] if return_leg else None,
+            return_segments=return_leg["segments"] if return_leg else [],
         )
     except (ValidationError, InvalidOperation):
         return None

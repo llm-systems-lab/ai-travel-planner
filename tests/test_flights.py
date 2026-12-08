@@ -164,6 +164,74 @@ def test_connecting_and_direct_itineraries() -> None:
     assert flight.arrival_airport == "LHR"
 
 
+def test_itinerary_segments_are_preserved_in_order() -> None:
+    connecting_legs = [
+        _leg(airline="LOT", flight_number="LO 1", dep="WAW", arr="FRA", duration=90),
+        _leg(
+            airline="Lufthansa",
+            flight_number="LH 2",
+            dep="FRA",
+            arr="LHR",
+            dep_time="2026-12-15 12:00",
+            arr_time="2026-12-15 14:00",
+            duration=120,
+        ),
+    ]
+    return_direct = _leg(
+        airline="LOT",
+        flight_number="LO 3",
+        dep="LHR",
+        arr="WAW",
+        dep_time="2026-12-17 17:00",
+        arr_time="2026-12-17 20:00",
+    )
+    payload = _payload(
+        [_option(legs=connecting_legs, return_option={"flights": [return_direct]})],
+        return_status="available",
+    )
+
+    flight = extract_flights(_messages(payload), "PLN").flights[0]
+
+    assert [segment.departure_airport for segment in flight.segments] == ["WAW", "FRA"]
+    assert [segment.arrival_airport for segment in flight.segments] == ["FRA", "LHR"]
+    assert [segment.duration_minutes for segment in flight.segments] == [90, 120]
+    assert flight.segments[1].airline == "Lufthansa"
+    assert flight.segments[1].flight_number == "LH 2"
+    assert flight.return_segments[0].departure_airport == "LHR"
+    assert flight.return_segments[0].arrival_airport == "WAW"
+    assert flight.return_segments[0].duration_minutes == 180
+
+
+def test_itinerary_segment_tolerates_missing_fields() -> None:
+    legs = [
+        _leg(flight_number="LO 1", dep="WAW", arr="FRA"),
+        {"departure_airport": {"id": "FRA"}, "arrival_airport": {"id": "MUC"}},
+        _leg(
+            flight_number="LO 3",
+            dep="MUC",
+            arr="LHR",
+            dep_time="2026-12-15 14:00",
+            arr_time="2026-12-15 16:00",
+        ),
+    ]
+    payload = _payload([_option(legs=legs)], return_status="one_way")
+
+    flight = extract_flights(_messages(payload), "PLN").flights[0]
+
+    assert flight.stops == 2
+    assert [segment.departure_airport for segment in flight.segments] == [
+        "WAW",
+        "FRA",
+        "MUC",
+    ]
+    middle = flight.segments[1]
+    assert middle.arrival_airport == "MUC"
+    assert middle.airline is None
+    assert middle.flight_number is None
+    assert middle.departure_at is None
+    assert middle.duration_minutes is None
+
+
 def test_one_way_result() -> None:
     payload = _payload([_option()], return_status="one_way")
 

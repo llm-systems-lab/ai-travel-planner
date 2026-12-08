@@ -270,13 +270,30 @@ class TravelRequest(BaseModel):
         return self
 
 
+class FlightSegment(BaseModel):
+    """One leg of a flight direction (a single departure/arrival pair).
+
+    Fields are optional so a segment with incomplete provider data is still
+    preserved; consumers must tolerate missing values.
+    """
+
+    airline: str | None = None
+    flight_number: str | None = None
+    departure_airport: str | None = None
+    arrival_airport: str | None = None
+    departure_at: datetime | None = None
+    arrival_at: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=0)
+
+
 class FlightOption(BaseModel):
     """A normalized flight search result.
 
     The main fields describe the **outbound** direction. For round trips the
     optional ``return_*`` fields describe the return direction of the same
     itinerary; ``price``/``currency`` describe the whole itinerary once, not each
-    segment.
+    segment. ``segments``/``return_segments`` expose the individual legs of each
+    direction, in order, so intermediate connections can be shown.
     """
 
     airline: str
@@ -290,6 +307,7 @@ class FlightOption(BaseModel):
     price: Decimal = Field(ge=0)
     currency: CurrencyCode | None = None
     booking_url: str | None = None
+    segments: list[FlightSegment] = Field(default_factory=list)
     return_airline: str | None = None
     return_flight_number: str | None = None
     return_departure_airport: str | None = None
@@ -298,6 +316,7 @@ class FlightOption(BaseModel):
     return_arrival_at: datetime | None = None
     return_duration_minutes: int | None = Field(default=None, ge=0)
     return_stops: int | None = Field(default=None, ge=0)
+    return_segments: list[FlightSegment] = Field(default_factory=list)
 
     @property
     def has_return(self) -> bool:
