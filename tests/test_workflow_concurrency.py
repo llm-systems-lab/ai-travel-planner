@@ -312,6 +312,28 @@ async def test_stream_releases_slot_on_cancellation(
 
 
 @pytest.mark.asyncio
+async def test_stream_releases_slot_when_astream_events_raises_synchronously() -> None:
+    assert await concurrency.acquire_workflow()
+
+    class RaisingGraph:
+        def astream_events(
+            self, state: Any, config: Any = None, version: str = "v2"
+        ) -> Any:
+            raise RuntimeError("boom: synchronous creation failure")
+
+    chunks = [
+        chunk
+        async for chunk in streaming.stream_progress(
+            RaisingGraph(), {}, {}, on_release=concurrency.release_workflow
+        )
+    ]
+
+    assert len(chunks) == 1
+    assert chunks[0].startswith("event: error")
+    assert concurrency._workflow_semaphore.locked() is False
+
+
+@pytest.mark.asyncio
 async def test_stream_skips_release_when_no_callback() -> None:
     async def agen() -> Any:
         yield root_end({"final_plan": make_plan()})

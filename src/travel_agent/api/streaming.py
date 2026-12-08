@@ -149,11 +149,12 @@ async def stream_progress(
     fails, or is cancelled, so the caller's workflow concurrency slot is always
     freed (including on client disconnect). It runs before persistence.
     """
-    agen = workflow.astream_events(state, config, version="v2")
-    iterator = agen.__aiter__()
+    agen: Any = None
     pending: asyncio.Future[Any] | None = None
     final_state: dict[str, Any] | None = None
     try:
+        agen = workflow.astream_events(state, config, version="v2")
+        iterator = agen.__aiter__()
         while True:
             if pending is None:
                 pending = asyncio.ensure_future(iterator.__anext__())
@@ -181,7 +182,8 @@ async def stream_progress(
         yield sse_event("error", {"message": PLANNING_FAILED_MESSAGE})
         return
     finally:
-        await _dispose(agen, pending)
+        if agen is not None:
+            await _dispose(agen, pending)
         if on_release is not None:
             on_release()
 
