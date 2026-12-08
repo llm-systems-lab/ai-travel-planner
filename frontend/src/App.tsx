@@ -307,21 +307,29 @@ function ResultsStatus({
   );
 }
 
-function ResultsPage() {
-  const { plan, setPlan } = useTrip();
+export function ResultsPage() {
+  const { plan, generatedTripId, setPlan } = useTrip();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const tripId = searchParams.get("tripId");
 
-  // A trip id means we load the saved trip below; start in the loading state so
-  // the results UI is not shown before the stored plan arrives.
-  const [loading, setLoading] = useState(tripId !== null);
+  // A trip generated in this session already has its plan in memory (the SSE
+  // `completed` result), so it must not be fetched again. Any other trip id —
+  // opened from history, a direct link, or after a reload (which clears the
+  // transient marker) — is loaded from the backend below.
+  const hasFreshPlan = tripId !== null && generatedTripId === tripId;
+
+  // Start in the loading state only when a saved trip must be fetched, so the
+  // results UI is not shown before the stored plan arrives.
+  const [loading, setLoading] = useState(tripId !== null && !hasFreshPlan);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   // Opening a saved trip loads its stored plan (a DB read, never a new run).
+  // A trip generated in this session is skipped: its plan is already in memory.
   useEffect(() => {
     if (!tripId) return;
+    if (generatedTripId === tripId) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -344,7 +352,7 @@ function ResultsPage() {
     return () => {
       cancelled = true;
     };
-  }, [tripId, attempt, setPlan]);
+  }, [tripId, attempt, setPlan, generatedTripId]);
 
   if (tripId && loading) {
     return <ResultsStatus variant="loading" title="Opening your trip…" />;

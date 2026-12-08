@@ -4,7 +4,7 @@ React + TypeScript + Vite + Tailwind CSS frontend for the AI Travel Planner back
 
 It implements the trip-planning flow (city autocomplete, the trip form, live
 progress and a results page for flights, hotels, weather, places and the daily
-itinerary), plus an offline mock mode. See `FRONTEND_SPEC.md` for design details.
+itinerary). See `FRONTEND_SPEC.md` for design details.
 
 ## Requirements
 
@@ -41,29 +41,10 @@ Build output directory: `dist/`.
 | Variable | Purpose |
 |---|---|
 | `VITE_API_BASE_URL` | Base URL of the deployed backend |
-| `VITE_USE_MOCKS` | `true` to serve the API from local mock fixtures instead of the backend |
 | `PUBLIC_GOOGLE_MAPS_API_KEY` | Public Google Maps browser key for the place-dialog static map |
 
 `VITE_*` and `PUBLIC_*` values are exposed to the browser bundle (see `envPrefix`
 in `vite.config.ts`); never put real secrets in the frontend env.
-
-## Mock mode (offline success flow)
-
-Mocks are **off by default**, so the app talks to the real backend. When enabled,
-the full flow (city autocomplete → generate plan → results) runs from
-`src/api/mock.ts` (city suggestions, simulated progress and a complete
-`TravelPlan` fixture) with no backend running.
-
-Enable it explicitly (first match wins):
-
-| Control | Effect |
-|---|---|
-| `?mock=1` / `?mock=0` in the URL | Force on/off for this tab (remembered across navigation; no restart) |
-| `localStorage.setItem('mock-api', 'true'/'false')` | Force on/off |
-| `VITE_USE_MOCKS=true` in `.env.local` | Force on (restart dev server) |
-
-To go back to real data, use `?mock=0` (remembered for the tab), or clear the
-`mock-api` sessionStorage/localStorage keys and remove/`false` `VITE_USE_MOCKS`.
 
 ## Access password
 
@@ -79,7 +60,6 @@ exchanges it for a 24-hour Bearer JWT at `POST /api/v1/auth/access`.
   remembering the page they were on.
 - The shared password is never stored in the frontend bundle or environment;
   only the short-lived token is kept client-side.
-- Mock mode bypasses the access page, since it never calls the backend.
 
 ## Place map (Google Static Maps)
 

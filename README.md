@@ -2,8 +2,9 @@
 
 [![CI](https://github.com/llm-systems-lab/ai-travel-planner/actions/workflows/ci.yml/badge.svg)](https://github.com/llm-systems-lab/ai-travel-planner/actions/workflows/ci.yml)
 
-An AI-powered travel-planning backend that turns a structured travel request into a
-researched, day-by-day travel plan and (optionally) delivers it through Telegram.
+An AI-powered travel-planning service — a FastAPI backend plus a React frontend — that
+turns a structured travel request into a researched, day-by-day travel plan and
+(optionally) delivers it through Telegram.
 
 Given a request — origin, destination, dates, travellers, interests and pace — the
 workflow researches flights and hotels, discovers destination places and weather, selects
@@ -18,9 +19,10 @@ workflow of four OpenRouter-backed agents on top of
 agents do the research, planning and option selection; the application deterministically
 parses provider responses, validates results, and enforces the trip budget.
 
-> This is a backend/service project. It researches and presents options; it does **not**
-> perform bookings, payments, or purchases. The user follows the provider links to book.
-> There is no frontend or chatbot UI — the API is documented through Swagger UI (`/docs`).
+> It researches and presents options; it does **not** perform bookings, payments, or
+> purchases. The user follows the provider links to book. The project ships both a REST API
+> (documented through Swagger UI at `/docs`) and a React frontend (see `frontend/`) for
+> planning trips and viewing saved results.
 
 ## Table of contents
 
@@ -236,6 +238,7 @@ src/travel_agent/
     weather.py         deterministic Infoplaza forecast parsing
     itinerary.py       itinerary validation and finalization
     http_logging.py    safe application-level HTTP logging
+frontend/              React + TypeScript (Vite) SPA: API client, trip form, results, history
 tests/                 unit tests (no real external API calls)
 scripts/               per-component and end-to-end smoke tests (real API calls)
 ```

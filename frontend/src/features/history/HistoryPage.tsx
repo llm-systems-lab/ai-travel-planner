@@ -19,6 +19,7 @@ import { Link, useNavigate } from 'react-router-dom'
 
 import { ApiError } from '../../api/client'
 import { deleteTrip, listTrips } from '../../api/trips'
+import { useTrip } from '../../state/tripStore'
 import type { TripSummary } from '../../types/api'
 
 import { Button } from '@/components/ui/button'
@@ -222,6 +223,7 @@ function SkeletonGrid() {
  */
 export default function HistoryPage() {
   const navigate = useNavigate()
+  const { clearGeneratedPlan } = useTrip()
 
   const [trips, setTrips] = useState<TripSummary[]>([])
   const [loading, setLoading] = useState(true)
@@ -247,9 +249,12 @@ export default function HistoryPage() {
 
   const openTrip = useCallback(
     (trip: TripSummary) => {
+      // Opening a saved trip always loads from the backend, so drop any
+      // in-memory "freshly generated" marker first.
+      clearGeneratedPlan()
       navigate(`/results?tripId=${encodeURIComponent(trip.id)}`)
     },
-    [navigate],
+    [navigate, clearGeneratedPlan],
   )
 
   async function confirmDelete() {

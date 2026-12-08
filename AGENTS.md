@@ -6,17 +6,17 @@ Keep it concise and current; verify against the source before relying on it.
 
 ## Project overview
 
-AI Travel Planner is an AI-powered travel-planning **backend** (FastAPI). A structured
-`TravelRequest` is researched (flights, hotels, places, weather), a flight + hotel is
-selected within budget, a day-by-day itinerary is built and validated, and a `TravelPlan`
-is returned over REST. If the request supplies a `telegram_chat_id`, the plan is also sent
-to that Telegram chat.
+AI Travel Planner is an AI-powered travel-planning app: a FastAPI **backend** plus a
+**React frontend** (`frontend/`). A structured `TravelRequest` is researched (flights,
+hotels, places, weather), a flight + hotel is selected within budget, a day-by-day
+itinerary is built and validated, and a `TravelPlan` is returned over REST. If the request
+supplies a `telegram_chat_id`, the plan is also sent to that Telegram chat.
 
 Scope boundaries:
 
-- **Backend/service only.** Research and present options; **no bookings, payments, or
-  purchases** — the user follows provider links. There is no frontend or chatbot UI in the
-  tracked repository; the API is documented through Swagger UI (`/docs`).
+- **No bookings, payments, or purchases.** The app researches and presents options; the
+  user follows provider links. It ships both the REST API (documented through Swagger UI at
+  `/docs`) and the React frontend in `frontend/`.
 - The orchestrator is a **LangGraph state machine**, not an LLM agent.
 - LLM agents do research/planning; the application **deterministically** parses provider
   responses, validates results, enforces the budget, and never fabricates data.
@@ -28,6 +28,7 @@ Scope boundaries:
 | Python 3.13 (`requires-python = ">=3.13"`) | Language and runtime |
 | uv | Dependency/environment management (`uv.lock` is committed) |
 | FastAPI + Uvicorn | REST API and ASGI server |
+| React + TypeScript + Vite | Frontend SPA (`frontend/`) for planning and viewing trips |
 | PyJWT | Signed 24-hour access tokens for shared-password API access |
 | Pydantic v2 / pydantic-settings | Domain models, validation, configuration |
 | LangChain (`langchain[mcp]`) | LLM agents and MCP integration |
@@ -159,6 +160,7 @@ src/travel_agent/
     flights.py / hotels.py / places.py / weather.py   deterministic parsing + scoring
     selection.py       deterministic candidate building/validation
     itinerary.py       itinerary validation + finalization
+frontend/              React + TypeScript (Vite) SPA: API client, trip form/results, history
 tests/                 unit tests (mocked; no real external API calls)
 scripts/               per-component and end-to-end smoke tests (real API calls)
 alembic/               migrations (env.py + versions/0001_create_trips.py)

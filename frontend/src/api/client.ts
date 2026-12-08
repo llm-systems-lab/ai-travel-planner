@@ -1,6 +1,5 @@
 import type { ValidationErrorResponse, ValidationIssue } from '../types/api'
 
-import { mockApiRequest, mocksEnabled } from './mock'
 import { clientHeaders } from './clientId'
 import { authHeaders, handleUnauthorized } from './token'
 
@@ -157,14 +156,6 @@ export async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  if (mocksEnabled()) {
-    return mockApiRequest<T>(path, {
-      method: options.method,
-      body: options.body,
-      signal: options.signal,
-    })
-  }
-
   if (!baseUrl) {
     throw new ApiError(
       'VITE_API_BASE_URL is not configured. Copy frontend/.env.example to frontend/.env.',

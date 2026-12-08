@@ -7,7 +7,6 @@ import {
   errorFromResponse,
   throwIfUnauthorized,
 } from './client'
-import { mockStreamTrip, mocksEnabled } from './mock'
 import { clientHeaders } from './clientId'
 import { authHeaders } from './token'
 
@@ -93,10 +92,6 @@ export async function streamTrip(
   request: TravelRequest,
   options: StreamTripOptions = {},
 ): Promise<StreamTripResult> {
-  if (mocksEnabled()) {
-    return mockStreamTrip(request, options)
-  }
-
   const baseUrl = apiBaseUrl()
   if (!baseUrl) {
     throw new ApiError(

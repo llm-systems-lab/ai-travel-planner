@@ -26,7 +26,7 @@ import TripLoading from './TripLoading'
 
 function TripForm() {
   const navigate = useNavigate()
-  const { formValues, setFormValues, setPlan } = useTrip()
+  const { formValues, setFormValues, setGeneratedPlan } = useTrip()
   const form = useForm<TripFormValues>({
     resolver: zodResolver(tripFormSchema),
     defaultValues: formValues,
@@ -56,9 +56,12 @@ function TripForm() {
         onProgress: (event) => setProgress((current) => [...current, event]),
       })
       setFormValues(values)
-      setPlan(plan)
-      // Carry the persisted trip id so the results page loads the saved trip and
-      // hotel selection can use the persisted-trip endpoint.
+      // The SSE `completed` event already carries the full plan and the trip id;
+      // store them (tagged with the id) so the results page renders this plan
+      // directly instead of re-fetching it with GET.
+      setGeneratedPlan(plan, tripId)
+      // Carry the persisted trip id so the results page can persist hotel
+      // selections through the existing endpoint.
       navigate(
         tripId ? `/results?tripId=${encodeURIComponent(tripId)}` : '/results',
       )
