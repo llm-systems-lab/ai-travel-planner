@@ -163,12 +163,14 @@ def build_discovery_mcp_config() -> dict[str, Any]:
 def build_conditions_mcp_config() -> dict[str, Any]:
     """MCPAdapter config for the Travel Conditions server.
 
-    Open-Meteo needs no API key, so no secret is passed to this server.
+    The Infoplaza API key is passed to this server only, via its process
+    environment; it is never logged and reaches no other server.
     """
+    settings = get_settings()
     return _server_config(
         TRAVEL_CONDITIONS_SERVER,
         "travel_agent.mcp_servers.travel_conditions.server",
-        {},
+        {"INFOPLAZA_API_KEY": settings.infoplaza_api_key},
     )
 
 
@@ -185,13 +187,16 @@ def _select_expected_tools(tools: list[BaseTool]) -> list[BaseTool]:
     return [tool for tool in tools if tool.name in EXPECTED_TOOL_NAMES]
 
 
-async def create_destination_agent() -> Any:
+async def create_destination_agent() -> tuple[Any, list[MCPAdapter]]:
     """Create the Destination Agent with the Discovery and Conditions tools.
 
+    Returns the agent together with the adapters that own its MCP servers, so the
+    caller can close them deterministically after the run. ``MCPAdapter`` itself
+    has no ``close``; its underlying FastMCP client does (``adapter.client.close()``).
+
     Both MCP adapters are open for the duration of the factory; the agent is
-    built inside their contexts and returned after they exit. The tools keep
-    their MCP client and open a short-lived session per invocation, so the
-    agent stays callable afterwards.
+    built inside their contexts and returned after they exit, with the adapters
+    still referenced for the caller to close once the agent has been invoked.
     """
     model = build_gemini_model()
 
@@ -209,4 +214,4 @@ async def create_destination_agent() -> Any:
             response_format=DestinationResponse,
         )
 
-    return agent
+    return agent, [discovery, conditions]

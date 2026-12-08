@@ -80,7 +80,7 @@ Implemented in this repository:
     hotel photo URLs, and groups hotels into budget tiers.
   - `places.py` re-extracts Geoapify places, merges/deduplicates them, and sizes the
     research target to the trip length (roughly 3-5 places per day).
-  - `weather.py` re-parses the Open-Meteo forecast.
+  - `weather.py` re-parses the Infoplaza forecast.
   - `itinerary.py` validates the itinerary (times, overlaps, coordinates) with a bounded
     correction loop.
 - **Correct round-trip handling.** Only flight options that contain both an outbound and a
@@ -189,7 +189,7 @@ servers run as separate subprocesses using stdio transport.
 |---|---|---|---|
 | Travel Search | `mcp_servers/travel_search/server.py` | `search_flights`, `search_hotels` | SerpApi |
 | Travel Discovery | `mcp_servers/travel_discovery/server.py` | `geocode`, `search_airports`, `search_places` | Geoapify |
-| Travel Conditions | `mcp_servers/travel_conditions/server.py` | `get_weather_forecast` | Open-Meteo |
+| Travel Conditions | `mcp_servers/travel_conditions/server.py` | `get_weather_forecast` | Infoplaza |
 | Travel Geography | `mcp_servers/travel_geography/server.py` | `get_directions`, `get_distance_matrix` | OpenRouteService |
 | Travel Notification | `mcp_servers/travel_notification/server.py` | `send_travel_plan` | Telegram Bot API |
 
@@ -204,7 +204,7 @@ servers run as separate subprocesses using stdio transport.
   request is made.
 - **OpenRouteService** — walking directions and distance matrices used to validate and
   enrich the itinerary.
-- **Open-Meteo** — daily weather forecasts (no API key required).
+- **Infoplaza** — daily weather forecasts (Weather Forecast API, API key required).
 - **Telegram Bot API** — delivery of the completed plan.
 - **LangSmith** — optional tracing.
 
@@ -217,7 +217,7 @@ src/travel_agent/
     agents/            transport.py, destination.py, itinerary.py, selection.py
     api/               routes.py (POST /api/v1/trips)
     graph/             builder.py (workflow), nodes.py (nodes + deterministic helpers)
-    integrations/      serpapi/, geoapify/, openrouteservice/, open_meteo/, telegram/
+    integrations/      serpapi/, geoapify/, openrouteservice/, infoplaza/, telegram/
     mcp_client/        client.py  (async stdio MCP client)
     mcp_servers/       travel_search/, travel_discovery/, travel_conditions/,
                        travel_geography/, travel_notification/
@@ -229,7 +229,7 @@ src/travel_agent/
     hotels.py          deterministic hotel parsing, scoring and ranking
     places.py          deterministic Geoapify place extraction and merging
     selection.py       combined flight + hotel candidate building and validation
-    weather.py         deterministic Open-Meteo forecast parsing
+    weather.py         deterministic Infoplaza forecast parsing
     itinerary.py       itinerary validation and finalization
     http_logging.py    safe application-level HTTP logging
 tests/                 unit tests (no real external API calls)
@@ -263,6 +263,7 @@ cp .env.example .env
 | `SERPAPI_API_KEY` | Yes | SerpApi key for flights and hotels |
 | `GEOAPIFY_API_KEY` | Yes | Geoapify key for geocoding, places, and airports |
 | `OPENROUTESERVICE_API_KEY` | Yes | OpenRouteService key for directions and distance matrices |
+| `INFOPLAZA_API_KEY` | Yes | Infoplaza key for weather forecasts (Travel Conditions MCP server only; sent as `X-API-Key`) |
 | `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token (server-side only; never exposed to API callers) |
 | `TELEGRAM_CHAT_ID` | No | Default chat ID for server-side/script runs. **Not** used as a fallback for API requests, which must supply `telegram_chat_id` themselves. |
 | `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins allowed to call the API (default `http://localhost:5173`). |
@@ -444,7 +445,7 @@ partial depending on what the providers actually returned. An abridged example:
     "longitude": -0.1278,
     "timezone": "Europe/London",
     "forecast_available": true,
-    "days": [ { "date": "2026-12-15", "temperature_2m_max": 9.0 } ]
+    "days": [ { "date": "2026-12-15", "temperature_max": 9.0, "wind_speed_max": 15.0 } ]
   },
   "places": [ { "name": "Tower of London", "category": "tourism.attraction" } ],
   "itinerary": [
@@ -568,7 +569,8 @@ Service** configured in the dashboard.
    - **Health Check Path:** `/health`
 4. Add the environment variables from [Configuration](#configuration) in the Render
    dashboard (at minimum `GEMINI_API_KEY`, `SERPAPI_API_KEY`, `GEOAPIFY_API_KEY`,
-   `OPENROUTESERVICE_API_KEY`, `TELEGRAM_BOT_TOKEN`). Set `TRACING_RUN_TYPE=prod` and, for
+   `OPENROUTESERVICE_API_KEY`, `INFOPLAZA_API_KEY`, `TELEGRAM_BOT_TOKEN`). Set
+   `TRACING_RUN_TYPE=prod` and, for
    trip history, `DATABASE_URL` (Neon). Do not commit secrets; enter them only in the
    dashboard.
 5. Choose an instance type. The **free** instance type works but has limitations (see
@@ -623,7 +625,7 @@ scripts, so avoid unnecessary runs.
 | **SerpApi** | The free plan includes a small number of Google searches per month (documented around 100 at the time of writing). Each flight search and each hotel search consumes searches. | Only a few complete planning runs per month on the free plan. Prefer running the unit tests (mocked) over the end-to-end smoke script during development. |
 | **Geoapify** | The free plan is credit-based with a daily allowance; each places/geocoding request consumes credits. | Each planning run performs several destination searches (wide-radius place searches for sightseeing and restaurants, plus geocoding and airports). Heavy testing can exhaust the daily allowance and cause destination research to return partial or empty results. |
 | **OpenRouteService** | The free plan has limited daily requests and lower rate limits than paid tiers. | If the routing quota is exhausted, walking routes/durations cannot be computed. The itinerary is still produced, but walk legs are omitted and the affected days are reported as unrouted (`route data unavailable`) rather than with fabricated distances. |
-| **Open-Meteo** | No API key, but the forecast **horizon is limited** to a short range (the app's weather tool defaults to a 7-day window; the API supports up to 16 days). | Trips further in the future have no forecast. The plan reports `forecast_available: false` (or omits weather) rather than inventing data. This is a data-availability limit, not an error. |
+| **Infoplaza** | API key required; the forecast **horizon is limited** (the app's weather tool defaults to a 7-day window; the daily horizon supports up to 15 days). | Trips further in the future have no forecast. The plan reports `forecast_available: false` (or omits weather) rather than inventing data. This is a data-availability limit, not an error. |
 | **Render (free web service)** | Free instances **spin down after a period of inactivity** and cold-start on the next request; free instance-hours and bandwidth are limited; there is no persistent disk. | The first request after idle is slow (cold start) on top of the already long, synchronous planning call. Combined with `POST /api/v1/trips`, the caller may wait a long time; use the `/health` endpoint for probing and expect cold starts. |
 | **LangSmith (optional)** | The free developer plan has a limited number of traces per month. | Enabling tracing on many smoke runs can exhaust the free trace allowance. Only traces are affected; the application works without tracing (`TRACING_RUN_TYPE` unset or `LANGSMITH_TRACING` off). |
 

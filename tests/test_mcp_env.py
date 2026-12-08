@@ -82,6 +82,7 @@ def test_destination_mcp_config_isolates_server_env(
 ) -> None:
     settings = _settings(
         geoapify_api_key="geo-key",
+        infoplaza_api_key="weather-key",
         telegram_bot_token="tg-secret",
         serpapi_api_key="serp-secret",
     )
@@ -95,11 +96,14 @@ def test_destination_mcp_config_isolates_server_env(
     ]["env"]
 
     assert discovery["GEOAPIFY_API_KEY"] == "geo-key"
+    assert "INFOPLAZA_API_KEY" not in discovery
     assert "TELEGRAM_BOT_TOKEN" not in discovery
     assert "SERPAPI_API_KEY" not in discovery
-    # Open-Meteo needs no key: no secret reaches the conditions server.
+    # The Infoplaza key reaches only the conditions server.
+    assert conditions["INFOPLAZA_API_KEY"] == "weather-key"
     assert "GEOAPIFY_API_KEY" not in conditions
     assert "TELEGRAM_BOT_TOKEN" not in conditions
+    assert "SERPAPI_API_KEY" not in conditions
 
 
 def test_node_mcp_params_isolate_server_env(

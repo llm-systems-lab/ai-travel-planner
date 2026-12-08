@@ -1,7 +1,7 @@
-"""Deterministic Open-Meteo weather extraction and coverage notes.
+"""Deterministic Infoplaza weather extraction and coverage notes.
 
 Weather is optional enrichment: a missing or unavailable forecast never blocks
-planning. This module parses the raw Open-Meteo tool payloads (rather than
+planning. This module parses the raw Infoplaza tool payloads (rather than
 trusting model-authored weather), reports how the forecast request went, and
 derives user-facing notes from the dates the provider actually returned.
 """
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
+from travel_agent.integrations.infoplaza import epoch_to_local_date, icon_code
 from travel_agent.places import tool_message_payload
 from travel_agent.schemas import DailyWeather, TravelRequest, WeatherForecast
 
@@ -26,54 +27,15 @@ STATUS_FAILED = "failed"  # the tool errored or returned an unusable payload
 STATUS_EMPTY = "empty"  # a payload arrived but contained no usable daily data
 STATUS_AVAILABLE = "available"  # at least one forecast day was parsed
 
+# Infoplaza daily fields mapped to ``DailyWeather`` fields. Probability is
+# scaled from 0-1 to 0-100 and wind speed from m/s to km/h while parsing.
 _DAILY_FIELDS = (
-    ("weather_code", "weather_code"),
-    ("temperature_2m_max", "temperature_max"),
-    ("temperature_2m_min", "temperature_min"),
-    ("precipitation_probability_max", "precipitation_probability"),
-    ("precipitation_sum", "precipitation_sum"),
-    ("wind_speed_10m_max", "wind_speed_max"),
+    ("temperatureHigh", "temperature_max"),
+    ("temperatureLow", "temperature_min"),
+    ("precipIntensity", "precipitation_intensity"),
 )
 
-# Open-Meteo WMO weather interpretation codes mapped to short English
-# descriptions. Unknown or missing codes are reported as ``None``.
-WEATHER_CODE_DESCRIPTIONS: dict[int, str] = {
-    0: "Clear sky",
-    1: "Mainly clear",
-    2: "Partly cloudy",
-    3: "Overcast",
-    45: "Fog",
-    48: "Depositing rime fog",
-    51: "Light drizzle",
-    53: "Moderate drizzle",
-    55: "Dense drizzle",
-    56: "Light freezing drizzle",
-    57: "Dense freezing drizzle",
-    61: "Slight rain",
-    63: "Moderate rain",
-    65: "Heavy rain",
-    66: "Light freezing rain",
-    67: "Heavy freezing rain",
-    71: "Slight snowfall",
-    73: "Moderate snowfall",
-    75: "Heavy snowfall",
-    77: "Snow grains",
-    80: "Slight rain showers",
-    81: "Moderate rain showers",
-    82: "Violent rain showers",
-    85: "Slight snow showers",
-    86: "Heavy snow showers",
-    95: "Thunderstorm",
-    96: "Thunderstorm with slight hail",
-    99: "Thunderstorm with heavy hail",
-}
-
-
-def weather_code_description(code: int | None) -> str | None:
-    """Return the English description for a WMO weather code, or ``None``."""
-    if code is None:
-        return None
-    return WEATHER_CODE_DESCRIPTIONS.get(code)
+_WIND_MS_TO_KMH = 3.6
 
 
 @dataclass(frozen=True)
@@ -105,35 +67,40 @@ def _number(value: Any) -> float | None:
 
 
 def _daily_days(payload: dict[str, Any]) -> list[DailyWeather]:
-    """Build daily records from an Open-Meteo ``daily`` payload."""
+    """Build daily records from an Infoplaza ``daily`` list payload."""
     daily = payload.get("daily")
-    if not isinstance(daily, dict):
+    if not isinstance(daily, list):
         return []
-    times = daily.get("time")
-    if not isinstance(times, list):
+    timezone = payload.get("timezone")
+    if not isinstance(timezone, str) or not timezone:
         return []
 
     days: list[DailyWeather] = []
-    for index, raw_date in enumerate(times):
-        if not isinstance(raw_date, str):
+    for entry in daily:
+        if not isinstance(entry, dict):
             continue
-        try:
-            day = date.fromisoformat(raw_date)
-        except ValueError:
+        day = epoch_to_local_date(entry.get("time"), timezone)
+        if day is None:
             continue
 
-        values: dict[str, Any] = {}
-        for source_key, model_field in _DAILY_FIELDS:
-            series = daily.get(source_key)
-            if isinstance(series, list) and index < len(series):
-                raw_value = series[index]
-            else:
-                raw_value = None
-            if model_field == "weather_code":
-                values[model_field] = raw_value if isinstance(raw_value, int) else None
-            else:
-                values[model_field] = _number(raw_value)
-        days.append(DailyWeather(date=day, **values))
+        values: dict[str, Any] = {
+            model_field: _number(entry.get(source_key))
+            for source_key, model_field in _DAILY_FIELDS
+        }
+        probability = _number(entry.get("precipProbability"))
+        if probability is not None:
+            probability = min(max(probability * 100.0, 0.0), 100.0)
+        wind = _number(entry.get("windSpeed"))
+        wind_kmh = wind * _WIND_MS_TO_KMH if wind is not None else None
+        days.append(
+            DailyWeather(
+                date=day,
+                icon_code=icon_code(entry),
+                precipitation_probability=probability,
+                wind_speed_max=wind_kmh,
+                **values,
+            )
+        )
     return days
 
 

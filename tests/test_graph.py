@@ -6,6 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -138,21 +139,48 @@ class FakeAgent:
         return result
 
 
+def _local_midnight_epoch(day: date, timezone: str) -> int:
+    return int(
+        datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(timezone)).timestamp()
+    )
+
+
 def weather_tool_messages() -> list[Any]:
     """A weather tool call/result covering the whole 2026-12-15..17 trip."""
+    timezone = "Europe/London"
     payload = {
         "latitude": 51.5074,
         "longitude": -0.1278,
-        "timezone": "Europe/London",
-        "daily": {
-            "time": ["2026-12-15", "2026-12-16", "2026-12-17"],
-            "weather_code": [1, 2, 3],
-            "temperature_2m_max": [9.0, 8.5, 7.0],
-            "temperature_2m_min": [3.0, 2.5, 1.5],
-            "precipitation_probability_max": [20, 30, 10],
-            "precipitation_sum": [0.0, 0.4, 0.0],
-            "wind_speed_10m_max": [15.0, 12.0, 18.0],
-        },
+        "timezone": timezone,
+        "daily": [
+            {
+                "time": _local_midnight_epoch(date(2026, 12, 15), timezone),
+                "iconExtended": "A004D",
+                "temperatureHigh": 9.0,
+                "temperatureLow": 3.0,
+                "precipProbability": 0.2,
+                "precipIntensity": 0.0,
+                "windSpeed": 4.2,
+            },
+            {
+                "time": _local_midnight_epoch(date(2026, 12, 16), timezone),
+                "iconExtended": "B002D",
+                "temperatureHigh": 8.5,
+                "temperatureLow": 2.5,
+                "precipProbability": 0.3,
+                "precipIntensity": 0.4,
+                "windSpeed": 3.3,
+            },
+            {
+                "time": _local_midnight_epoch(date(2026, 12, 17), timezone),
+                "iconExtended": "C001D",
+                "temperatureHigh": 7.0,
+                "temperatureLow": 1.5,
+                "precipProbability": 0.1,
+                "precipIntensity": 0.0,
+                "windSpeed": 5.0,
+            },
+        ],
     }
     return [
         AIMessage(
@@ -268,7 +296,12 @@ def install_agents(
                 await hook()
             if isinstance(outcome, Exception):
                 raise outcome
-            return FakeAgent(response, invoke_error=invoke_error, messages=messages)
+            agent = FakeAgent(response, invoke_error=invoke_error, messages=messages)
+            if name in ("transport", "destination"):
+                # These factories return (agent, adapters) for deterministic
+                # MCP cleanup by the node.
+                return agent, []
+            return agent
 
         return _factory
 

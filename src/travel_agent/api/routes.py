@@ -20,6 +20,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from travel_agent.api.auth import require_access_token
+from travel_agent.api.concurrency import (
+    PLANNING_BUSY_DETAIL,
+    acquire_workflow,
+    release_workflow,
+)
 from travel_agent.api.streaming import stream_progress
 from travel_agent.db.dependencies import (
     TRIP_HISTORY_UNAVAILABLE_DETAIL,
@@ -241,8 +246,18 @@ async def create_trip(
     is stored once for the client (``X-Client-ID``) when persistence is
     configured, and the stored record is returned; when persistence is disabled
     the record carries ``id: null``.
+
+    At most one workflow runs at a time (shared with the SSE endpoint); when the
+    single slot is already taken the request fails fast with ``503`` instead of
+    queueing. The slot is held only for the workflow itself, never while the plan
+    is persisted.
     """
     config = run_config()
+    if not await acquire_workflow():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=PLANNING_BUSY_DETAIL,
+        )
     try:
         result = await workflow.ainvoke(create_initial_state(request), config)
     except Exception:
@@ -251,6 +266,8 @@ async def create_trip(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=PLANNING_FAILED_DETAIL,
         ) from None
+    finally:
+        release_workflow()
 
     plan = result.get("final_plan") if isinstance(result, dict) else None
     if not isinstance(plan, TravelPlan):
@@ -380,8 +397,23 @@ async def stream_trip(
         trip = await _persist_trip(repository, client_id, plan)
         return trip.id if trip is not None else None
 
+    # Reserve the single workflow slot up front so a busy server can answer with
+    # ``503`` before any streaming begins; the stream releases it when it ends,
+    # fails, or is cancelled by a client disconnect.
+    if not await acquire_workflow():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=PLANNING_BUSY_DETAIL,
+        )
+
     return StreamingResponse(
-        stream_progress(workflow, state, config, on_completed=_persist_completed),
+        stream_progress(
+            workflow,
+            state,
+            config,
+            on_completed=_persist_completed,
+            on_release=release_workflow,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

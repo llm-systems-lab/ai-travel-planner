@@ -170,7 +170,7 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
     monkeypatch.setattr(transport, "build_gemini_model", lambda: sentinel_model)
     monkeypatch.setattr(transport, "create_agent", fake_create_agent)
 
-    agent = await create_transport_agent()
+    agent, _adapters = await create_transport_agent()
 
     assert agent is sentinel_agent
     assert captured["model"] is sentinel_model
@@ -219,7 +219,8 @@ async def test_create_transport_agent_accepts_prefixed_tool_names(
     monkeypatch.setattr(transport, "build_gemini_model", lambda: object())
     monkeypatch.setattr(transport, "create_agent", lambda *a, **k: object())
 
-    assert await create_transport_agent() is not None
+    agent, _adapters = await create_transport_agent()
+    assert agent is not None
 
 
 @pytest.mark.asyncio

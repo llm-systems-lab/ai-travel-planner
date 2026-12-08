@@ -16,9 +16,11 @@ def test_settings_reads_environment(monkeypatch) -> None:
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("INFOPLAZA_API_KEY", "weather-key")
 
     settings = Settings(_env_file=None)
 
     assert settings.app_env == "test"
     assert settings.log_level == "DEBUG"
     assert settings.openai_api_key == "test-key"
+    assert settings.infoplaza_api_key == "weather-key"

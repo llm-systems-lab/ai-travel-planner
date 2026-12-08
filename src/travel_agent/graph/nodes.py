@@ -88,7 +88,6 @@ from travel_agent.selection import (
 from travel_agent.state import TravelState
 from travel_agent.weather import (
     extract_weather,
-    weather_code_description,
     weather_notes,
 )
 
@@ -240,11 +239,10 @@ def _weather_summary(
     days = [
         {
             "date": day.date.isoformat(),
-            "weather_code": day.weather_code,
             "temperature_max": day.temperature_max,
             "temperature_min": day.temperature_min,
             "precipitation_probability": day.precipitation_probability,
-            "precipitation_sum": day.precipitation_sum,
+            "precipitation_intensity": day.precipitation_intensity,
             "wind_speed_max": day.wind_speed_max,
         }
         for day in weather.days
@@ -808,6 +806,10 @@ def _itinerary_prompt(
         "(`time`) and end (`end_time`) in HH:MM.\n\n"
         f"{UNTRUSTED_DATA_INTRO}\n\n"
         f"{untrusted_block(json.dumps(payload, indent=2))}\n\n"
+        "Weather values, when present, use these units: `temperature_max` and "
+        "`temperature_min` are degrees Celsius (°C), `wind_speed_max` is km/h, "
+        "`precipitation_intensity` is mm/h, and `precipitation_probability` is a "
+        "percentage (%). Never present any other weather code as a description.\n\n"
         "Spread the researched places across all usable trip days, group nearby "
         "places together, avoid unnecessary backtracking and leave realistic "
         "breaks for meals and travel. Aim for roughly 3 to 5 activities on each "
@@ -870,6 +872,39 @@ def initialize(state: TravelState) -> dict[str, Any]:
     return {"status": "searching"}
 
 
+def _split_agent_result(result: Any) -> tuple[Any, list[Any]]:
+    """Split a research-agent factory result into ``(agent, adapters)``.
+
+    The real factories return ``(agent, adapters)`` so the caller can close the
+    MCP adapters deterministically; a bare agent (as some tests provide) is
+    accepted with no adapters to close.
+    """
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[0], list(result[1])
+    return result, []
+
+
+async def _aclose_mcp_adapters(adapters: list[Any]) -> None:
+    """Close each adapter's FastMCP client so its MCP subprocesses are reaped now.
+
+    ``MCPAdapter`` exposes no ``close``; its underlying FastMCP client does
+    (``client.close()``), which force-disconnects the session and closes the
+    transport, terminating the child processes of every server the adapter owns.
+    Called from each research node's ``finally`` so cleanup also runs on
+    exceptions and asyncio cancellation. A failure closing one adapter is logged
+    and never allowed to skip the others or to override the node's outcome.
+    """
+    for adapter in adapters:
+        client = getattr(adapter, "client", None)
+        close = getattr(client, "close", None)
+        if not callable(close):
+            continue
+        try:
+            await close()
+        except Exception:  # cleanup must not change the node's result
+            logger.warning("Failed to close an MCP adapter client")
+
+
 async def transport_agent(state: TravelState) -> dict[str, Any]:
     """Run the Transport Agent and store flight and hotel options."""
     request = state.get("request")
@@ -878,8 +913,10 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
     if state.get("flight_options") or state.get("hotel_options"):
         return {}
 
+    adapters: list[Any] = []
     try:
-        agent = await create_transport_agent(request.currency)
+        created = await create_transport_agent(request.currency)
+        agent, adapters = _split_agent_result(created)
         result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": _transport_prompt(request)}]}
         )
@@ -888,6 +925,8 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
             "errors": [f"Transport Agent failed: {exc}"],
             "notes": ["Flight and hotel research failed; no transport data available."],
         }
+    finally:
+        await _aclose_mcp_adapters(adapters)
 
     response = result.get("structured_response")
     if not isinstance(response, TransportResponse):
@@ -942,8 +981,10 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
     if state.get("places") or state.get("weather") is not None:
         return {}
 
+    adapters: list[Any] = []
     try:
-        agent = await create_destination_agent()
+        created = await create_destination_agent()
+        agent, adapters = _split_agent_result(created)
         result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": _destination_prompt(request)}]}
         )
@@ -955,6 +996,8 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
                 "Weather forecast is not available yet for the selected travel dates.",
             ],
         }
+    finally:
+        await _aclose_mcp_adapters(adapters)
 
     response = result.get("structured_response")
     if not isinstance(response, DestinationResponse):
@@ -979,7 +1022,7 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
         places = []
 
     # Weather is optional enrichment parsed deterministically from the
-    # Open-Meteo tool payloads; model-authored weather is never trusted. The
+    # Infoplaza tool payloads; model-authored weather is never trusted. The
     # request dates restrict the parsed days to the trip period.
     weather_extraction = extract_weather(result.get("messages", []), request)
     weather = weather_extraction.forecast
@@ -2285,13 +2328,10 @@ def _trip_weather_days(plan: TravelPlan) -> list[DailyWeather]:
 def _weather_line(day: DailyWeather) -> str:
     """Render one forecast day using only the values that are present.
 
-    The WMO ``weather_code`` is translated to a description deterministically;
-    unknown or missing codes are omitted. Numeric fields are preserved.
+    The provider's raw icon identifier is never shown as a weather description;
+    only the labelled numeric fields are rendered. Missing values are omitted.
     """
     parts: list[str] = []
-    description = weather_code_description(day.weather_code)
-    if description is not None:
-        parts.append(description)
     if day.temperature_min is not None and day.temperature_max is not None:
         parts.append(f"{day.temperature_min:.0f} to {day.temperature_max:.0f} °C")
     elif day.temperature_max is not None:
@@ -2300,8 +2340,8 @@ def _weather_line(day: DailyWeather) -> str:
         parts.append(f"down to {day.temperature_min:.0f} °C")
     if day.precipitation_probability is not None:
         parts.append(f"{day.precipitation_probability:.0f}% precipitation")
-    if day.precipitation_sum is not None:
-        parts.append(f"{day.precipitation_sum:.1f} mm")
+    if day.precipitation_intensity is not None:
+        parts.append(f"{day.precipitation_intensity:.1f} mm/h")
     if day.wind_speed_max is not None:
         parts.append(f"wind {day.wind_speed_max:.0f} km/h")
     detail = ", ".join(parts)

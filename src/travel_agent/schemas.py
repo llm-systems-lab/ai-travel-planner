@@ -413,11 +413,14 @@ class DailyWeather(BaseModel):
     """A single day of forecast weather."""
 
     date: date
+    condition: str | None = None
+    icon_code: str | None = None
     weather_code: int | None = None
     temperature_max: float | None = None
     temperature_min: float | None = None
     precipitation_probability: float | None = Field(default=None, ge=0, le=100)
     precipitation_sum: float | None = Field(default=None, ge=0)
+    precipitation_intensity: float | None = Field(default=None, ge=0)
     wind_speed_max: float | None = Field(default=None, ge=0)
 
 

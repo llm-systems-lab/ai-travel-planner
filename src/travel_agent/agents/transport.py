@@ -267,14 +267,20 @@ class RequireResearchToolsMiddleware(AgentMiddleware):
         return await handler(request.override(response_format=None, tool_choice="any"))
 
 
-async def create_transport_agent(currency: str | None = None) -> Any:
+async def create_transport_agent(
+    currency: str | None = None,
+) -> tuple[Any, list[MCPAdapter]]:
     """Create the Transport Agent with the Travel Search MCP tools loaded.
+
+    Returns the agent together with the adapters that own its MCP servers, so the
+    caller can close them deterministically after the run. ``MCPAdapter`` itself
+    has no ``close``; its underlying FastMCP client does (``adapter.client.close()``).
 
     ``currency`` is the trip's requested currency (``request.currency``); it is
     forced onto every flight and hotel search call so the model cannot change or
     omit it. The agent is built inside the ``MCPAdapter`` context and returned
-    after the context exits. The tools keep their MCP client and open a
-    short-lived session per invocation, so the agent stays callable afterwards.
+    after the context exits; the adapter stays referenced so the caller can close
+    it once the agent has been invoked.
     """
     model = build_gemini_model()
 
@@ -291,4 +297,4 @@ async def create_transport_agent(currency: str | None = None) -> Any:
             response_format=TransportResponse,
         )
 
-    return agent
+    return agent, [adapter]
