@@ -288,6 +288,94 @@ def test_flight_tool_logging_leaves_other_tools_unchanged() -> None:
     assert transport._with_flight_logging(tool) is tool
 
 
+@pytest.mark.asyncio
+async def test_forced_currency_is_injected_when_omitted() -> None:
+    from langchain_core.tools import StructuredTool
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_search_flights(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return "ok"
+
+    tool = StructuredTool.from_function(
+        coroutine=fake_search_flights,
+        name=transport.FLIGHT_TOOL_NAME,
+        description="fake",
+    )
+    wrapped = transport._with_forced_currency(tool, "PLN")
+
+    await wrapped.coroutine(departure_id="WAW", arrival_id="LHR")  # type: ignore[union-attr]
+
+    assert calls == [{"departure_id": "WAW", "arrival_id": "LHR", "currency": "PLN"}]
+
+
+@pytest.mark.asyncio
+async def test_forced_currency_overrides_llm_argument() -> None:
+    from langchain_core.tools import StructuredTool
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_search_flights(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return "ok"
+
+    tool = StructuredTool.from_function(
+        coroutine=fake_search_flights,
+        name=transport.FLIGHT_TOOL_NAME,
+        description="fake",
+    )
+    wrapped = transport._with_forced_currency(tool, "PLN")
+
+    await wrapped.coroutine(  # type: ignore[union-attr]
+        departure_id="WAW", arrival_id="LHR", currency="USD"
+    )
+
+    assert calls[0]["currency"] == "PLN"
+
+
+@pytest.mark.asyncio
+async def test_forced_currency_applies_to_hotel_tool() -> None:
+    from langchain_core.tools import StructuredTool
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_search_hotels(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return "ok"
+
+    tool = StructuredTool.from_function(
+        coroutine=fake_search_hotels,
+        name=transport.HOTEL_TOOL_NAME,
+        description="fake",
+    )
+    wrapped = transport._with_forced_currency(tool, "EUR")
+
+    await wrapped.coroutine(q="hotels in Paris")  # type: ignore[union-attr]
+
+    assert calls == [{"q": "hotels in Paris", "currency": "EUR"}]
+
+
+def test_forced_currency_leaves_other_tools_unchanged() -> None:
+    class FakeTool:
+        name = "travel-discovery_geocode"
+        coroutine = object()
+
+    tool = FakeTool()
+
+    assert transport._with_forced_currency(tool, "PLN") is tool
+
+
+def test_forced_currency_none_is_a_noop() -> None:
+    class FakeTool:
+        name = transport.FLIGHT_TOOL_NAME
+        coroutine = object()
+
+    tool = FakeTool()
+
+    assert transport._with_forced_currency(tool, None) is tool
+
+
 def test_system_prompt_delegates_return_retrieval_to_tool() -> None:
     lowered = SYSTEM_PROMPT.lower()
     assert "automatically" in lowered

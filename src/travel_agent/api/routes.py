@@ -40,6 +40,7 @@ from travel_agent.places import (
     place_details_from_response,
 )
 from travel_agent.schemas import (
+    STORED_PLAN_CONTEXT,
     CitySuggestion,
     HotelSelectionRequest,
     PlaceDetails,
@@ -167,7 +168,7 @@ def _trip_summary(trip: Trip, plan_data: dict[str, Any]) -> TripSummary:
 def _trip_record(trip: Trip) -> TripRecord:
     return TripRecord(
         **_trip_summary(trip, trip.plan).model_dump(),
-        plan=TravelPlan.model_validate(trip.plan),
+        plan=TravelPlan.model_validate(trip.plan, context=STORED_PLAN_CONTEXT),
     )
 
 
@@ -317,7 +318,10 @@ async def select_trip_hotel(
             detail=TRIP_NOT_FOUND_DETAIL,
         )
 
-    plan = reselect_hotel(TravelPlan.model_validate(trip.plan), selection.hotel_id)
+    plan = reselect_hotel(
+        TravelPlan.model_validate(trip.plan, context=STORED_PLAN_CONTEXT),
+        selection.hotel_id,
+    )
     if plan is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

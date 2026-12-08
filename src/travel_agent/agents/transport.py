@@ -207,6 +207,26 @@ def _with_flight_logging(tool: BaseTool) -> BaseTool:
     return tool.model_copy(update={"coroutine": logged})
 
 
+def _with_forced_currency(tool: BaseTool, currency: str | None) -> BaseTool:
+    """Force the authoritative request currency onto flight/hotel search calls.
+
+    The currency comes from Python (``request.currency``), never from the LLM: any
+    ``currency`` argument the model supplies is overwritten so the MCP tool always
+    receives the requested currency.
+    """
+    if currency is None or tool.name not in (FLIGHT_TOOL_NAME, HOTEL_TOOL_NAME):
+        return tool
+    coroutine = getattr(tool, "coroutine", None)
+    if coroutine is None:
+        return tool
+
+    async def forced(*args: Any, **kwargs: Any) -> Any:
+        kwargs["currency"] = currency
+        return await coroutine(*args, **kwargs)
+
+    return tool.model_copy(update={"coroutine": forced})
+
+
 def _research_tools_completed(request: ModelRequest[Any]) -> bool:
     """Return True once both required search tools have produced a ToolMessage."""
     called = {
@@ -247,18 +267,20 @@ class RequireResearchToolsMiddleware(AgentMiddleware):
         return await handler(request.override(response_format=None, tool_choice="any"))
 
 
-async def create_transport_agent() -> Any:
+async def create_transport_agent(currency: str | None = None) -> Any:
     """Create the Transport Agent with the Travel Search MCP tools loaded.
 
-    The agent is built inside the ``MCPAdapter`` context and returned after the
-    context exits. The tools keep their MCP client and open a short-lived
-    session per invocation, so the agent stays callable afterwards.
+    ``currency`` is the trip's requested currency (``request.currency``); it is
+    forced onto every flight and hotel search call so the model cannot change or
+    omit it. The agent is built inside the ``MCPAdapter`` context and returned
+    after the context exits. The tools keep their MCP client and open a
+    short-lived session per invocation, so the agent stays callable afterwards.
     """
     model = build_gemini_model()
 
     async with MCPAdapter(build_mcp_config()) as adapter:
         tools = [
-            _with_flight_logging(tool)
+            _with_forced_currency(_with_flight_logging(tool), currency)
             for tool in _select_expected_tools(await adapter.list_tools())
         ]
         agent = create_agent(

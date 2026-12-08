@@ -9,7 +9,6 @@ with the outbound that carried its ``departure_token``, using the return option'
 own price as the full round-trip cost.
 """
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -18,7 +17,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from travel_agent.places import tool_message_payload
-from travel_agent.schemas import CURRENCY_CODE_PATTERN, FlightOption
+from travel_agent.schemas import (
+    FlightOption,
+    normalize_currency_code,
+    supported_currency,
+)
 
 FLIGHT_TOOL_NAMES = ("search_flights", "travel-search_search_flights")
 
@@ -32,7 +35,6 @@ STATUS_AVAILABLE = "available"
 _RETURN_STATUS_ONE_WAY = "one_way"
 _RETURN_STATUS_INCOMPLETE = ("missing_token", "empty", "failed")
 
-_CURRENCY_PATTERN = re.compile(CURRENCY_CODE_PATTERN)
 _DATETIME_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S")
 
 # Flight quality weights (each factor normalised to 0..1); price is excluded
@@ -165,7 +167,7 @@ def _direction(option: Any) -> dict[str, Any] | None:
 
 
 def _build_option(
-    option: Any, currency: str, *, price: int | float | None = None
+    option: Any, currency: str | None, *, price: int | float | None = None
 ) -> FlightOption | None:
     outbound = _direction(option)
     if outbound is None or not isinstance(option, dict):
@@ -266,11 +268,25 @@ def _continuation_index(options: list[Any]) -> int | None:
     return None
 
 
-def _resolve_currency(payload: dict[str, Any], fallback: str) -> str:
-    requested = payload.get("requested_currency")
-    if isinstance(requested, str) and _CURRENCY_PATTERN.fullmatch(requested):
-        return requested
-    return fallback
+def _resolve_currency(payload: dict[str, Any], expected: str) -> str | None:
+    """Return the provider-confirmed price currency, or ``None``.
+
+    A price is only labelled with a currency when the provider confirmed it: the
+    MCP tool records the provider's ``search_parameters.currency`` echo as
+    ``confirmed_currency``, and only when it matches the requested currency. An
+    absent or mismatched confirmation, or a code outside the supported set, is
+    represented as unknown (``None``); the requested currency is never assumed.
+    """
+    confirmed = supported_currency(payload.get("confirmed_currency"))
+    if confirmed is None:
+        return None
+    requested = normalize_currency_code(payload.get("requested_currency"))
+    expected_code = (
+        requested if requested is not None else normalize_currency_code(expected)
+    )
+    if expected_code is not None and confirmed != expected_code:
+        return None
+    return confirmed
 
 
 def _dedupe_key(flight: FlightOption) -> tuple[Any, ...]:

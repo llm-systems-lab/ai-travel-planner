@@ -17,7 +17,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from travel_agent.hotels import hotel_from_property
 from travel_agent.integrations.serpapi import SerpApiClient, SerpApiError
-from travel_agent.schemas import normalize_currency_code
+from travel_agent.schemas import normalize_currency_code, supported_currency
 
 # SerpApi reports an empty Google Flights result as an error; treat it as a
 # normal "no results" outcome rather than a fatal failure.
@@ -128,6 +128,39 @@ def _prune_flight_response(response: dict[str, Any]) -> dict[str, Any]:
     return pruned
 
 
+def _echoed_currency(response: Any) -> str | None:
+    """Return the currency the provider echoes for a search, if any.
+
+    SerpApi echoes the executed parameters in ``search_parameters``; that echo is
+    the provider's own evidence of the currency the prices are actually in.
+    """
+    if not isinstance(response, dict):
+        return None
+    params = response.get("search_parameters")
+    if not isinstance(params, dict):
+        return None
+    return normalize_currency_code(params.get("currency"))
+
+
+def _confirmed_currency(requested: str | None, *responses: Any) -> str | None:
+    """Return the requested currency only when the provider confirms it.
+
+    Shared by flight and hotel parsing so the trust rule cannot drift. SerpApi
+    echoes the executed parameters in ``search_parameters``; the requested
+    currency is trusted only when every relevant response echoes the same
+    supported currency, so a currency that was merely sent (but not applied) is
+    never assumed. A missing/mismatched echo, or an unsupported requested code,
+    yields ``None`` (unknown).
+    """
+    requested_code = supported_currency(requested)
+    if requested_code is None or not responses:
+        return None
+    for response in responses:
+        if _echoed_currency(response) != requested_code:
+            return None
+    return requested_code
+
+
 @server.tool()
 async def search_flights(
     ctx: Context[SerpApiClient],
@@ -174,7 +207,10 @@ async def search_flights(
     if departure_token is not None:
         # Explicit continuation request: return its pruned response.
         if isinstance(outbound, dict):
-            return _prune_flight_response(outbound)
+            pruned = _prune_flight_response(outbound)
+            pruned["requested_currency"] = currency
+            pruned["confirmed_currency"] = _confirmed_currency(currency, outbound)
+            return pruned
         return outbound
 
     if not isinstance(outbound, dict):
@@ -186,6 +222,7 @@ async def search_flights(
 
     pruned = _prune_flight_response(outbound)
     pruned["requested_currency"] = currency
+    pruned["confirmed_currency"] = _confirmed_currency(currency, outbound)
     if return_date is None:
         pruned["return_status"] = "one_way"
         return pruned
@@ -218,6 +255,10 @@ async def search_flights(
         pruned["return_options"] = return_options
         pruned["return_option"] = return_options[0]
         pruned["return_status"] = "available"
+        # A complete round trip is labelled only when both directions confirm.
+        pruned["confirmed_currency"] = _confirmed_currency(
+            currency, outbound, continuation
+        )
     return pruned
 
 
@@ -263,24 +304,6 @@ def _malformed_hotels() -> dict[str, Any]:
     }
 
 
-def _confirmed_currency(data: dict[str, Any], requested: str | None) -> str | None:
-    """Return the requested currency only when the response confirms it.
-
-    SerpApi echoes the executed search parameters in ``search_parameters``. The
-    requested currency is trusted only when that echo matches it, so a currency
-    that was merely sent (but not applied) is never assumed.
-    """
-    requested_code = normalize_currency_code(requested)
-    if requested_code is None:
-        return None
-    params = data.get("search_parameters")
-    if isinstance(params, dict):
-        confirmed = normalize_currency_code(params.get("currency"))
-        if confirmed == requested_code:
-            return requested_code
-    return None
-
-
 def _with_normalized_hotels(
     data: dict[str, Any],
     check_in_date: str,
@@ -312,7 +335,7 @@ def _with_normalized_hotels(
     except ValueError:
         return _malformed_hotels()
 
-    default_currency = _confirmed_currency(data, currency)
+    default_currency = _confirmed_currency(currency, data)
     hotels = []
     for prop in properties:
         if not isinstance(prop, dict):

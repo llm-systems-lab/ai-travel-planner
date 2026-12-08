@@ -8,7 +8,13 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 TravelPace = Literal["relaxed", "moderate", "packed"]
 MealPeriod = Literal["breakfast", "lunch", "dinner"]
@@ -20,6 +26,94 @@ HotelCategory = Literal["Budget", "Comfort", "Premium"]
 CURRENCY_CODE_PATTERN = r"^[A-Z]{3}$"
 _CURRENCY_CODE_RE = re.compile(CURRENCY_CODE_PATTERN)
 CurrencyCode = Annotated[str, Field(pattern=CURRENCY_CODE_PATTERN)]
+
+# Google Travel currencies supported by SerpApi
+# (https://serpapi.com/google-travel-currencies). A request currency must be one
+# of these; an unsupported but well-formed code is rejected instead of being
+# forwarded to the provider.
+SUPPORTED_CURRENCIES: frozenset[str] = frozenset(
+    {
+        "ALL",
+        "DZD",
+        "ARS",
+        "AMD",
+        "AWG",
+        "AUD",
+        "AZN",
+        "BSD",
+        "BHD",
+        "BYN",
+        "BMD",
+        "BAM",
+        "BRL",
+        "GBP",
+        "BGN",
+        "XPF",
+        "CAD",
+        "CLP",
+        "CNY",
+        "COP",
+        "CRC",
+        "CUP",
+        "CZK",
+        "DKK",
+        "DOP",
+        "EGP",
+        "EUR",
+        "GEL",
+        "HKD",
+        "HUF",
+        "ISK",
+        "INR",
+        "IDR",
+        "IRR",
+        "ILS",
+        "JMD",
+        "JPY",
+        "JOD",
+        "KZT",
+        "KWD",
+        "LBP",
+        "MKD",
+        "MYR",
+        "MXN",
+        "MDL",
+        "MAD",
+        "TWD",
+        "NZD",
+        "NOK",
+        "OMR",
+        "PKR",
+        "PAB",
+        "PEN",
+        "PHP",
+        "PLN",
+        "QAR",
+        "RON",
+        "RUB",
+        "SAR",
+        "RSD",
+        "SGD",
+        "ZAR",
+        "KRW",
+        "SEK",
+        "CHF",
+        "THB",
+        "TRY",
+        "USD",
+        "UAH",
+        "AED",
+        "VND",
+    }
+)
+# ``ALL`` (Albanian Lek) is listed by SerpApi but is not treated as a usable
+# pricing currency for a monetary budget; it is handled separately.
+NON_MONETARY_CURRENCIES: frozenset[str] = frozenset({"ALL"})
+
+# Validation context used when loading a previously-persisted plan. The currency
+# hardening applies to new requests only; stored rows must stay readable even if
+# they carry a code the current allowlist no longer accepts.
+STORED_PLAN_CONTEXT: dict[str, bool] = {"stored_plan": True}
 # Coordinate bounds shared by the domain models and the MCP servers.
 MIN_LATITUDE, MAX_LATITUDE = -90.0, 90.0
 MIN_LONGITUDE, MAX_LONGITUDE = -180.0, 180.0
@@ -55,6 +149,17 @@ def normalize_currency_code(value: object) -> str | None:
     return code if _CURRENCY_CODE_RE.fullmatch(code) else None
 
 
+def supported_currency(value: object) -> str | None:
+    """Return ``value`` as a supported Google Travel currency code, or ``None``.
+
+    Single source of the "supported currency" rule, shared by request
+    validation, provider-currency confirmation and flight parsing, so the accept
+    rule (a normalised three-letter code in the supported set) cannot drift.
+    """
+    code = normalize_currency_code(value)
+    return code if code in SUPPORTED_CURRENCIES else None
+
+
 def is_valid_telegram_chat_id(value: object) -> bool:
     """Return whether ``value`` is a well-formed Telegram chat id or @username."""
     if not isinstance(value, str):
@@ -78,7 +183,7 @@ class TravelRequest(BaseModel):
 
     children_ages: list[int] = Field(default_factory=list)
     total_budget: float | None = Field(default=None, gt=0)
-    currency: str = Field(default="EUR", pattern=CURRENCY_CODE_PATTERN)
+    currency: str = Field(default="EUR")
     interests: list[str] = Field(default_factory=list, max_length=MAX_PREFERENCE_ITEMS)
     travel_pace: TravelPace = "moderate"
     hotel_preferences: list[str] = Field(
@@ -135,8 +240,19 @@ class TravelRequest(BaseModel):
                 )
         return value
 
+    @field_validator("currency")
+    @classmethod
+    def _validate_currency(cls, value: str, info: ValidationInfo) -> str:
+        if info.context and info.context.get("stored_plan"):
+            # Loading a stored plan: accept any well-formed code so a currency
+            # that is no longer allowlisted can still be read.
+            return normalize_currency_code(value) or value
+        if not _CURRENCY_CODE_RE.fullmatch(value) or supported_currency(value) is None:
+            raise ValueError("must be a supported Google Travel currency code")
+        return value
+
     @model_validator(mode="after")
-    def _validate_consistency(self) -> "TravelRequest":
+    def _validate_consistency(self, info: ValidationInfo) -> "TravelRequest":
         if self.origin.lower() == self.destination.lower():
             raise ValueError("origin and destination must be different")
         if self.return_date <= self.departure_date:
@@ -144,6 +260,12 @@ class TravelRequest(BaseModel):
         if (self.return_date - self.departure_date).days > MAX_TRIP_DAYS:
             raise ValueError(
                 f"trips longer than {MAX_TRIP_DAYS} days are not supported"
+            )
+        if info.context and info.context.get("stored_plan"):
+            return self
+        if self.total_budget is not None and self.currency in NON_MONETARY_CURRENCIES:
+            raise ValueError(
+                f"currency {self.currency} is not usable for a monetary budget"
             )
         return self
 
@@ -166,7 +288,7 @@ class FlightOption(BaseModel):
     duration_minutes: int = Field(ge=0)
     stops: int = Field(ge=0)
     price: Decimal = Field(ge=0)
-    currency: CurrencyCode
+    currency: CurrencyCode | None = None
     booking_url: str | None = None
     return_airline: str | None = None
     return_flight_number: str | None = None

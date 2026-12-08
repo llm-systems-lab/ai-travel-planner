@@ -879,7 +879,7 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
         return {}
 
     try:
-        agent = await create_transport_agent()
+        agent = await create_transport_agent(request.currency)
         result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": _transport_prompt(request)}]}
         )
@@ -2312,13 +2312,18 @@ def _flight_line(option: FlightOption) -> str:
     """Render the outbound direction of a flight option (price once)."""
     number = option.flight_number or ""
     stops = "direct" if option.stops == 0 else f"{option.stops} stop(s)"
+    price = (
+        f"{option.price} {option.currency}"
+        if option.currency is not None
+        else f"{option.price} (currency unavailable)"
+    )
     return (
         f"- Outbound: {_escape(option.airline)} {_escape(number)} "
         f"{_escape(option.departure_airport)} -> "
         f"{_escape(option.arrival_airport)} "
         f"{option.departure_at:%Y-%m-%d %H:%M} -> "
         f"{option.arrival_at:%Y-%m-%d %H:%M} "
-        f"({option.price} {option.currency}, {stops})"
+        f"({price}, {stops})"
     )
 
 

@@ -13,6 +13,8 @@ from travel_agent.schemas import (
     MAX_LOCATION_LENGTH,
     MAX_PREFERENCE_ITEM_LENGTH,
     MAX_PREFERENCE_ITEMS,
+    STORED_PLAN_CONTEXT,
+    SUPPORTED_CURRENCIES,
     DailyWeather,
     FlightOption,
     HotelOption,
@@ -23,6 +25,7 @@ from travel_agent.schemas import (
     TravelRequest,
     WeatherForecast,
     is_valid_telegram_chat_id,
+    supported_currency,
 )
 
 
@@ -155,10 +158,66 @@ def test_invalid_budget(budget: float) -> None:
         TravelRequest(**{**base_kwargs(), "total_budget": budget})
 
 
-@pytest.mark.parametrize("currency", ["eur", "EU", "EURO", "12A", "E1R"])
+@pytest.mark.parametrize("currency", ["eur", "EU", "EURO", "12A", "E1R", "XYZ"])
 def test_invalid_currency(currency: str) -> None:
     with pytest.raises(ValidationError):
         TravelRequest(**{**base_kwargs(), "currency": currency})
+
+
+@pytest.mark.parametrize("currency", ["EUR", "USD", "PLN", "GBP", "JPY"])
+def test_supported_currency_is_accepted(currency: str) -> None:
+    request = TravelRequest(**{**base_kwargs(), "currency": currency})
+
+    assert request.currency == currency
+
+
+def test_all_currency_is_allowed_without_a_budget() -> None:
+    request = TravelRequest(**{**base_kwargs(), "currency": "ALL"})
+
+    assert request.currency == "ALL"
+
+
+def test_all_currency_is_rejected_with_a_budget() -> None:
+    with pytest.raises(ValidationError):
+        TravelRequest(**{**base_kwargs(), "currency": "ALL", "total_budget": 1000.0})
+
+
+def test_supported_currency_allowlist_matches_serpapi_documentation() -> None:
+    assert len(SUPPORTED_CURRENCIES) == 71
+    assert {"EUR", "USD", "GBP", "PLN", "CHF", "JPY", "ALL"} <= SUPPORTED_CURRENCIES
+    # Well-formed but undocumented codes are not in the allowlist.
+    assert SUPPORTED_CURRENCIES.isdisjoint({"XYZ", "NGN", "UGX", "E1R"})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("EUR", "EUR"),
+        ("eur", "EUR"),
+        (" USD ", "USD"),
+        ("PLN", "PLN"),
+        ("XYZ", None),
+        ("EU", None),
+        (123, None),
+        (None, None),
+    ],
+)
+def test_supported_currency_helper(value: object, expected: str | None) -> None:
+    assert supported_currency(value) == expected
+
+
+def test_stored_plan_context_tolerates_legacy_currency() -> None:
+    stored = valid_plan().model_dump()
+    stored["request"]["currency"] = "NGN"
+
+    # New requests reject an unsupported code.
+    with pytest.raises(ValidationError):
+        TravelPlan.model_validate(stored)
+
+    # Loading a previously-persisted plan stays tolerant of legacy currencies.
+    loaded = TravelPlan.model_validate(stored, context=STORED_PLAN_CONTEXT)
+
+    assert loaded.request.currency == "NGN"
 
 
 def test_invalid_travel_pace() -> None:

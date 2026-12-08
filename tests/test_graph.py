@@ -195,6 +195,7 @@ def transport_tool_messages() -> list[Any]:
         "other_flights": [],
         "return_status": "one_way",
         "requested_currency": "PLN",
+        "confirmed_currency": "PLN",
     }
     hotel_payload = {
         "hotels": [
@@ -261,7 +262,7 @@ def install_agents(
         invoke_error: Any,
         messages: list[Any] | None = None,
     ):
-        async def _factory() -> Any:
+        async def _factory(currency: str | None = None) -> Any:
             recorded.append(name)
             if hook is not None:
                 await hook()
@@ -3820,6 +3821,7 @@ def _flight_tool_messages(
         "other_flights": [],
         "return_status": "available" if with_return else "missing_token",
         "requested_currency": "PLN",
+        "confirmed_currency": "PLN",
     }
     return [
         AIMessage(
@@ -3849,7 +3851,7 @@ async def test_transport_node_uses_parsed_flights(
         transport_response().flight_options[0].model_copy(update={"airline": "LLM"})
     )
 
-    async def fake_transport_agent() -> Any:
+    async def fake_transport_agent(currency: str | None = None) -> Any:
         return FakeAgent(
             TransportResponse(flight_options=[llm_flight]),
             messages=_flight_tool_messages("PARSED"),
@@ -3867,7 +3869,7 @@ async def test_transport_node_uses_parsed_flights(
 async def test_transport_node_does_not_fall_back_on_malformed_flights(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_transport_agent() -> Any:
+    async def fake_transport_agent(currency: str | None = None) -> Any:
         return FakeAgent(
             TransportResponse(flight_options=transport_response().flight_options),
             messages=[
