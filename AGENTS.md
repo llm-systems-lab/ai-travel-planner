@@ -131,8 +131,10 @@ no budget is comparable), ranks them by quality within each category, and expose
 grouping as `TravelPlan.hotel_categories`. Each category is capped to
 `MAX_HOTELS_PER_CATEGORY` (5) for presentation, always keeping the selected and
 AI-recommended hotel visible; the capped-out hotels remain in the flat `hotel_options`
-list (the full search results), where the selected hotel is always included and kept
-first. `build_travel_plan` records the generation-time recommendation as
+list (the full search results), where the generation-time selection is included and kept
+first. Re-selecting a hotel updates only `selected_hotel` and the derived cost/notes; it
+never reorders `hotel_options` or rebuilds `hotel_categories`, so the new selection keeps
+its existing position. `build_travel_plan` records the generation-time recommendation as
 `TravelPlan.ai_recommended_hotel`; it is distinct from `selected_hotel` and does not move
 when the user re-selects a hotel.
 
@@ -217,11 +219,13 @@ project or over-fragment modules without a concrete reason.
   `id: null` and the stream's `trip_id` is `null`). Apply schema with
   `uv run alembic upgrade head`.
 - `POST /api/v1/trips/{id}/hotel` takes `{"hotel_id": "<HotelOption.id>"}` and re-selects
-  that saved hotel without rerunning LangGraph or contacting any provider: it reorders
-  `hotel_options` (chosen hotel first), rebuilds `hotel_categories` (capped for display),
-  recomputes `estimated_total_cost` from the selected flight + chosen hotel, refreshes
-  the budget-overrun note, and persists the updated `TravelPlan`. `ai_recommended_hotel`
-  is left untouched, so the recommendation never follows the selection. Scoped to
+  that saved hotel without rerunning LangGraph or contacting any provider: it updates
+  `selected_hotel`, recomputes `estimated_total_cost` from the selected flight + chosen
+  hotel, refreshes the budget-overrun note, and persists the updated `TravelPlan`. The
+  original hotel ranking is preserved — `hotel_options` and `hotel_categories` are left
+  exactly as generated (not reordered, rebuilt or reranked), so the selected hotel keeps
+  its existing position. `ai_recommended_hotel` is left untouched, so the recommendation
+  never follows the selection. Scoped to
   `X-Client-ID` (another client's or a missing trip → `404`); an unknown hotel id → `404`;
   no persistence configured → `503`. Returns the updated `TripRecord`.
 - Access control: every `/api/v1` endpoint except `POST /api/v1/auth/access`

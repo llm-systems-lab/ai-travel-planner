@@ -692,7 +692,7 @@ def test_build_travel_plan_exposes_all_hotels_in_three_categories() -> None:
 # --- Re-selecting a saved hotel ---------------------------------------------
 
 
-def test_reselect_hotel_reorders_recomputes_cost_and_overrun_note() -> None:
+def test_reselect_hotel_recomputes_cost_and_overrun_note_preserving_order() -> None:
     flight = make_flight(price="200")
     cheap = make_hotel(
         name="Cheap", price_total="300", rating=2.0, hotel_class=2, review_count=10
@@ -703,10 +703,12 @@ def test_reselect_hotel_reorders_recomputes_cost_and_overrun_note() -> None:
     request = make_request(total_budget=250.0)
     old_note = nodes._budget_overrun_note(flight, cheap, request)
     assert old_note is not None
+    categories = {"Budget": [cheap], "Comfort": [], "Premium": [pricey]}
     plan = TravelPlan(
         request=request,
         flight_options=[flight],
         hotel_options=[cheap, pricey],
+        hotel_categories=categories,
         selected_flight=flight,
         selected_hotel=cheap,
         estimated_total_cost=Decimal("500"),
@@ -718,17 +720,17 @@ def test_reselect_hotel_reorders_recomputes_cost_and_overrun_note() -> None:
 
     assert updated is not None
     assert updated.selected_hotel is pricey
-    assert updated.hotel_options[0] is pricey
+    # The original ranking and order are preserved: the new selection is not
+    # moved to the front of `hotel_options` and the categories are untouched.
+    assert [hotel.name for hotel in updated.hotel_options] == ["Cheap", "Pricey"]
+    assert updated.hotel_options == plan.hotel_options
+    assert updated.hotel_categories == plan.hotel_categories
     assert updated.estimated_total_cost == Decimal("1100")
     assert "base note" in updated.notes
     # The stale overrun note is replaced by exactly one reflecting the new total.
     overruns = [n for n in updated.notes if n.startswith(nodes._OVERRUN_NOTE_PREFIX)]
     assert len(overruns) == 1
     assert "1100 EUR" in overruns[0]
-    # The selected hotel leads its category.
-    for category in updated.hotel_categories.values():
-        if pricey in category:
-            assert category[0] is pricey
 
 
 def test_reselect_hotel_unknown_id_returns_none() -> None:

@@ -72,9 +72,11 @@ export function deleteTrip(
  * Select a saved hotel by its stable id (`POST /api/v1/trips/{id}/hotel`).
  *
  * Re-selects the hotel on the saved trip without regenerating it: the backend
- * reorders `hotel_options`, rebuilds `hotel_categories`, recomputes
- * `estimated_total_cost` and the budget note, persists the plan and returns the
- * updated `TripRecord`. Scoped to the `X-Client-ID` header by the API client.
+ * updates `selected_hotel`, recomputes `estimated_total_cost` and the budget
+ * note, persists the plan and returns the updated `TripRecord`. The original
+ * `hotel_options` order and `hotel_categories` are preserved, so the new
+ * selection keeps its existing position. Scoped to the `X-Client-ID` header by
+ * the API client.
  */
 export function selectTripHotel(
   tripId: string,

@@ -2143,11 +2143,15 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
 def reselect_hotel(plan: TravelPlan, hotel_id: str) -> TravelPlan | None:
     """Return a copy of ``plan`` with the hotel matching ``hotel_id`` selected.
 
-    Reorders ``hotel_options`` so the chosen hotel is first, rebuilds
-    ``hotel_categories`` (chosen hotel first within its category) and recomputes
-    ``estimated_total_cost`` and the budget-overrun note from the new selection.
-    Returns ``None`` when no saved hotel carries ``hotel_id``. Pure and offline:
-    no workflow run, no external calls, flight selection untouched.
+    Only ``selected_hotel`` and the derived budget facts change: the chosen hotel
+    is updated, ``estimated_total_cost`` is recomputed and the budget-overrun note
+    is refreshed. The original hotel ranking and order are preserved —
+    ``hotel_options`` and ``hotel_categories`` are left exactly as generated, so
+    the newly selected hotel keeps its existing position (its "Selected" badge
+    moves to it in place) and the "AI Recommended" badge stays on the original
+    recommendation. Returns ``None`` when no saved hotel carries ``hotel_id``.
+    Pure and offline: no workflow run, no external calls, flight selection
+    untouched.
     """
     selected = next(
         (hotel for hotel in plan.hotel_options if hotel.id == hotel_id), None
@@ -2156,27 +2160,6 @@ def reselect_hotel(plan: TravelPlan, hotel_id: str) -> TravelPlan | None:
         return None
 
     request = plan.request
-    hotel_options = _selected_first(list(plan.hotel_options), selected)
-    weather = plan.weather
-    centre = (weather.latitude, weather.longitude) if weather is not None else None
-    # Keep the newly selected hotel and the original AI recommendation visible in
-    # their categories; the recommendation itself is preserved untouched so the
-    # "AI Recommended" badge does not move with the selection.
-    keep_visible = [
-        hotel for hotel in (selected, plan.ai_recommended_hotel) if hotel is not None
-    ]
-    hotel_categories = categorize_hotels(
-        hotel_options,
-        request,
-        places=plan.places,
-        city_centre=centre,
-        reference_budget=_remaining_hotel_budget(plan.selected_flight, request),
-        limit=MAX_HOTELS_PER_CATEGORY,
-        must_include=keep_visible,
-    )
-    for category, hotels in hotel_categories.items():
-        hotel_categories[category] = _selected_first(hotels, selected)
-
     cost = _estimate_total_cost(
         {
             "request": request,
@@ -2191,8 +2174,6 @@ def reselect_hotel(plan: TravelPlan, hotel_id: str) -> TravelPlan | None:
 
     return plan.model_copy(
         update={
-            "hotel_options": hotel_options,
-            "hotel_categories": hotel_categories,
             "estimated_total_cost": cost,
             "selected_hotel": selected,
             "notes": notes,

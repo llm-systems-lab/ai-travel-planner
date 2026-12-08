@@ -90,6 +90,7 @@ def _selectable_plan() -> tuple[TravelPlan, FlightOption, HotelOption, HotelOpti
         request=request,
         flight_options=[flight],
         hotel_options=[first, second],
+        hotel_categories={"Budget": [first], "Comfort": [], "Premium": [second]},
         selected_flight=flight,
         selected_hotel=first,
         estimated_total_cost=Decimal("500"),
@@ -412,16 +413,24 @@ async def test_select_hotel_updates_plan_and_persists(
     assert response.status_code == 200
     plan_body = response.json()["plan"]
     assert plan_body["selected_hotel"]["id"] == second.id
-    assert plan_body["hotel_options"][0]["id"] == second.id
+    # The original hotel ranking and order are preserved: the new selection keeps
+    # its existing position instead of moving to the front.
+    assert [hotel["id"] for hotel in plan_body["hotel_options"]] == [
+        first.id,
+        second.id,
+    ]
     # 200 flight + 900 hotel, over the 1000 budget by 100.
     assert plan_body["estimated_total_cost"] == "1100"
     assert any("over the requested budget" in note for note in plan_body["notes"])
-    categorised = [
-        hotel["id"]
-        for group in plan_body["hotel_categories"].values()
-        for hotel in group
-    ]
-    assert set(categorised) == {first.id, second.id}
+    # Categories are left exactly as generated (not rebuilt or reranked).
+    assert {
+        category: [hotel["id"] for hotel in group]
+        for category, group in plan_body["hotel_categories"].items()
+    } == {
+        "Budget": [first.id],
+        "Comfort": [],
+        "Premium": [second.id],
+    }
 
     async with session_factory() as session:
         row = await session.get(Trip, trip.id)

@@ -472,8 +472,10 @@ class TravelPlan(BaseModel):
     # ranked by quality within each category. All three categories are present.
     # Each category is capped to a small display limit, so a category may show
     # fewer hotels than it has; the capped-out options remain in
-    # ``hotel_options``, which holds every parsed hotel with the selected one
-    # first (over-budget, unpriced and different-currency hotels included).
+    # ``hotel_options``, which holds every parsed hotel with the generation-time
+    # selection first (over-budget, unpriced and different-currency hotels
+    # included). Re-selecting a hotel updates ``selected_hotel`` only: it never
+    # reorders ``hotel_options`` or rebuilds ``hotel_categories``.
     hotel_categories: dict[HotelCategory, list[HotelOption]] = Field(
         default_factory=dict
     )
