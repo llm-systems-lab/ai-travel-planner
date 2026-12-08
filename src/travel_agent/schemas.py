@@ -59,7 +59,6 @@ class TravelRequest(BaseModel):
     interests: list[str] = Field(default_factory=list)
     travel_pace: TravelPace = "moderate"
     hotel_preferences: list[str] = Field(default_factory=list)
-    transport_preferences: list[str] = Field(default_factory=list)
     additional_notes: str | None = None
     telegram_chat_id: str | None = None
 
@@ -87,7 +86,7 @@ class TravelRequest(BaseModel):
                 raise ValueError("each child age must be between 0 and 17")
         return value
 
-    @field_validator("interests", "hotel_preferences", "transport_preferences")
+    @field_validator("interests", "hotel_preferences")
     @classmethod
     def _validate_string_items(cls, value: list[str]) -> list[str]:
         for item in value:

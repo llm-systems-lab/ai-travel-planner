@@ -41,10 +41,3 @@ export const HOTEL_PREFERENCE_OPTIONS: PreferenceOption[] = [
   { value: 'luxury', label: 'Luxury' },
   { value: 'family-friendly', label: 'Family-friendly' },
 ]
-
-export const TRANSPORT_PREFERENCE_OPTIONS: PreferenceOption[] = [
-  { value: 'none', label: 'No preference' },
-  { value: 'direct flights', label: 'Direct flights' },
-  { value: 'flexible times', label: 'Flexible times' },
-  { value: 'train-friendly', label: 'Train-friendly' },
-]

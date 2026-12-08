@@ -224,7 +224,7 @@ project or over-fragment modules without a concrete reason.
 (`return_date > departure_date`, max 90 days), `adults` (≥1), optional `children_ages`
 (each 0–17), `total_budget` (>0 or null), `currency` (`^[A-Z]{3}$`, default `EUR`),
 `interests`, `travel_pace` (`relaxed`/`moderate`/`packed`), `hotel_preferences`,
-`transport_preferences`, `additional_notes`, `telegram_chat_id` (optional; omit to skip
+`additional_notes`, `telegram_chat_id` (optional; omit to skip
 notification).
 
 ### `TravelPlan` response

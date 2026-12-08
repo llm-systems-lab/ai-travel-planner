@@ -27,7 +27,6 @@ export interface SelectOption {
 type SelectFieldName =
   | 'currency'
   | 'hotel_preferences'
-  | 'transport_preferences'
 
 /** Reusable labeled select bound to a form field via context. */
 export default function LabeledSelect({

@@ -72,7 +72,6 @@ export const tripFormSchema = z
       .regex(/^[A-Z]{3}$/, 'Currency must be a 3-letter code, e.g. EUR.'),
     travel_pace: z.enum(['relaxed', 'moderate', 'packed']),
     hotel_preferences: z.string(),
-    transport_preferences: z.string(),
     additional_notes: z.string(),
     telegram_chat_id: z.string().trim(),
   })
@@ -141,7 +140,6 @@ export const EMPTY_TRIP_FORM: TripFormValues = {
   currency: 'EUR',
   travel_pace: 'moderate',
   hotel_preferences: 'none',
-  transport_preferences: 'none',
   additional_notes: '',
   telegram_chat_id: '',
 }
@@ -171,7 +169,6 @@ export function toTravelRequest(values: TripFormValues): TravelRequest {
     currency: values.currency,
     travel_pace: values.travel_pace,
     hotel_preferences: preferenceList(values.hotel_preferences),
-    transport_preferences: preferenceList(values.transport_preferences),
     additional_notes: notes === '' ? null : notes,
     telegram_chat_id: telegramChatId === '' ? null : telegramChatId,
   }

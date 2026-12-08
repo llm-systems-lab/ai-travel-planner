@@ -41,7 +41,6 @@ export interface TravelRequest {
   interests?: string[]
   travel_pace?: TravelPace
   hotel_preferences?: string[]
-  transport_preferences?: string[]
   additional_notes?: string | null
   /** Telegram chat id to also receive the plan; null/omitted to skip. */
   telegram_chat_id?: string | null

@@ -1,11 +1,10 @@
-import { BedDouble, Car } from 'lucide-react'
+import { BedDouble } from 'lucide-react'
 import { Controller, useFormContext } from 'react-hook-form'
 
 import { Button } from '@/components/ui/button'
 
 import {
   HOTEL_PREFERENCE_OPTIONS,
-  TRANSPORT_PREFERENCE_OPTIONS,
   TRAVEL_PACE_OPTIONS,
 } from '../options'
 import type { TripFormValues } from '../schema'
@@ -13,7 +12,7 @@ import type { TripFormValues } from '../schema'
 import FieldSection from './FieldSection'
 import LabeledSelect from './LabeledSelect'
 
-/** Section 3: travel pace and hotel/transport preferences. */
+/** Section 3: travel pace and hotel preferences. */
 export default function PreferencesSection() {
   const { control } = useFormContext<TripFormValues>()
 
@@ -54,14 +53,6 @@ export default function PreferencesSection() {
           icon={BedDouble}
           ariaLabel="Hotel preferences"
           options={HOTEL_PREFERENCE_OPTIONS}
-        />
-
-        <LabeledSelect
-          name="transport_preferences"
-          label="Transport Preferences"
-          icon={Car}
-          ariaLabel="Transport preferences"
-          options={TRANSPORT_PREFERENCE_OPTIONS}
         />
       </div>
     </FieldSection>
