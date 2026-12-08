@@ -212,6 +212,13 @@ export interface TravelPlan {
   currency: string
   selected_flight: FlightOption | null
   selected_hotel: HotelOption | null
+  /**
+   * The hotel the backend recommended when the plan was generated. It is fixed
+   * and does not change when the user re-selects a hotel, so the badge derived
+   * from it stays on the originally recommended option. Absent on plans saved
+   * before the backend exposed it; consumers fall back to `selected_hotel`.
+   */
+  ai_recommended_hotel?: HotelOption | null
   notes: string[]
 }
 

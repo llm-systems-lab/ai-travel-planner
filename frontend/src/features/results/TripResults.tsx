@@ -16,7 +16,7 @@ import TripOverview from './TripOverview'
 import WeatherSummary from './WeatherSummary'
 import { remainingHotelBudget } from './budget'
 import { indexOfByKey } from './format'
-import { hotelKey } from './hotelTiers'
+import { hotelKey, aiRecommendedHotelKey } from './hotelTiers'
 
 const flightKey = (flight: FlightOption) =>
   `${flight.airline}|${flight.flight_number ?? ''}|${flight.departure_at}|${flight.arrival_at}|${flight.price}`
@@ -150,9 +150,7 @@ export default function TripResults({
                 options={plan.hotel_options}
                 categories={plan.hotel_categories}
                 selectedHotelKey={selectedHotel ? hotelKey(selectedHotel) : null}
-                recommendedHotelKey={
-                  plan.selected_hotel ? hotelKey(plan.selected_hotel) : null
-                }
+                recommendedHotelKey={aiRecommendedHotelKey(plan)}
                 remainingBudget={remainingBudget}
                 currency={plan.currency}
                 onSelect={(hotel) => void handleSelectHotel(hotel)}

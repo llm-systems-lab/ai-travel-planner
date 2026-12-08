@@ -398,6 +398,7 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
     currency,
     selected_flight: flight,
     selected_hotel: hotel,
+    ai_recommended_hotel: hotel,
     notes: [
       'Mock mode: this plan was generated locally and no live providers were called.',
     ],

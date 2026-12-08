@@ -13,6 +13,7 @@ import {
   HOTEL_FIT_LABEL,
   hotelBudgetFit,
   hotelKey,
+  limitCategoryHotels,
 } from './hotelTiers'
 import type { HotelBudgetFit } from './hotelTiers'
 
@@ -223,11 +224,16 @@ export default function HotelsSection({
   )
 
   // Prefer the backend's categories; fall back to a flat list when a saved plan
-  // predates `hotel_categories` or none are populated.
+  // predates `hotel_categories` or none are populated. Each category is capped
+  // for display (the backend already caps new plans; this also covers older
+  // saved plans), always keeping the selected and AI-recommended hotel visible.
   const groupedSections = categories
     ? HOTEL_CATEGORY_ORDER.map((category) => ({
         category,
-        hotels: categories[category] ?? [],
+        hotels: limitCategoryHotels(categories[category] ?? [], [
+          selectedHotelKey,
+          recommendedHotelKey,
+        ]),
       })).filter((section) => section.hotels.length > 0)
     : []
 
