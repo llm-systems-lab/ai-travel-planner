@@ -51,13 +51,17 @@ function TripForm() {
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const plan = await streamTrip(toTravelRequest(values), {
+      const { plan, tripId } = await streamTrip(toTravelRequest(values), {
         signal: controller.signal,
         onProgress: (event) => setProgress((current) => [...current, event]),
       })
       setFormValues(values)
       setPlan(plan)
-      navigate('/results')
+      // Carry the persisted trip id so the results page loads the saved trip and
+      // hotel selection can use the persisted-trip endpoint.
+      navigate(
+        tripId ? `/results?tripId=${encodeURIComponent(tripId)}` : '/results',
+      )
     } catch (error) {
       if (controller.signal.aborted) return
       if (error instanceof ApiValidationError) {

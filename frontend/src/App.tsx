@@ -313,7 +313,9 @@ function ResultsPage() {
   const [searchParams] = useSearchParams();
   const tripId = searchParams.get("tripId");
 
-  const [loading, setLoading] = useState(false);
+  // A trip id means we load the saved trip below; start in the loading state so
+  // the results UI is not shown before the stored plan arrives.
+  const [loading, setLoading] = useState(tripId !== null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 

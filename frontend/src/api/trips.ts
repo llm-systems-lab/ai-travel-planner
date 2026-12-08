@@ -1,9 +1,4 @@
-import type {
-  TripRecord,
-  TripSummary,
-  TravelPlan,
-  TravelRequest,
-} from '../types/api'
+import type { TripRecord, TripSummary, TravelRequest } from '../types/api'
 
 import { DEFAULT_TIMEOUT_MS, TRIP_TIMEOUT_MS, apiRequest } from './client'
 
@@ -21,10 +16,11 @@ interface SignalOption {
 /**
  * Generate a travel plan via `POST /api/v1/trips`.
  *
- * The backend responds with a flat `TravelPlan` (see the deployed OpenAPI
- * schema), so the response is consumed directly without an envelope. Uses the
- * dedicated `TRIP_TIMEOUT_MS`; the request is never automatically retried, so a
- * timed-out run is not duplicated while the backend may still be executing it.
+ * The backend responds with the saved trip record (`TripRecord`: `id` + `plan`),
+ * so the caller gets the persisted trip id along with the plan. `id` is `null`
+ * when persistence is not configured on the backend. Uses the dedicated
+ * `TRIP_TIMEOUT_MS`; the request is never automatically retried, so a timed-out
+ * run is not duplicated while the backend may still be executing it.
  *
  * This is also the endpoint the backend persists from, so the generated trip
  * appears in the client's history (keyed by the `X-Client-ID` header).
@@ -32,8 +28,8 @@ interface SignalOption {
 export function createTrip(
   request: TravelRequest,
   options: SignalOption = {},
-): Promise<TravelPlan> {
-  return apiRequest<TravelPlan>('/api/v1/trips', {
+): Promise<TripRecord> {
+  return apiRequest<TripRecord>('/api/v1/trips', {
     method: 'POST',
     body: request,
     timeoutMs: TRIP_TIMEOUT_MS,

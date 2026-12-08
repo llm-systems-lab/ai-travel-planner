@@ -27,7 +27,11 @@ export default function TripResults({
   onPlanAnother,
 }: {
   plan: TravelPlan
-  /** Saved-trip id for hotel re-selection; null for an unsaved fresh plan. */
+  /**
+   * Persisted trip id for hotel re-selection. Present for trips opened from
+   * history and for newly created trips (the results URL carries it); `null`
+   * only when the backend did not persist the trip (no database configured).
+   */
   tripId: string | null
   onPlanAnother: () => void
 }) {

@@ -35,6 +35,13 @@ export interface TripProgressEvent {
   message: string
 }
 
+/** Result of a streaming generation: the plan plus the persisted trip id. */
+export interface StreamTripResult {
+  plan: TravelPlan
+  /** Persisted trip id from the ``completed`` event; null when not persisted. */
+  tripId: string | null
+}
+
 export interface StreamTripOptions {
   /** Called for each ``progress`` event as it arrives. */
   onProgress?: (event: TripProgressEvent) => void
@@ -76,7 +83,8 @@ function asProgress(data: unknown): TripProgressEvent | null {
 
 /**
  * Generate a trip via `POST /api/v1/trips/stream`, consuming the SSE progress
- * stream and resolving with the flat `TravelPlan` from the `completed` event.
+ * stream and resolving with the `TravelPlan` and the persisted trip id from the
+ * `completed` event.
  *
  * Progress events are forwarded to `onProgress`; an `error` event (or a lost
  * connection / non-OK response) rejects. The request is never retried.
@@ -84,7 +92,7 @@ function asProgress(data: unknown): TripProgressEvent | null {
 export async function streamTrip(
   request: TravelRequest,
   options: StreamTripOptions = {},
-): Promise<TravelPlan> {
+): Promise<StreamTripResult> {
   if (mocksEnabled()) {
     return mockStreamTrip(request, options)
   }
@@ -131,8 +139,13 @@ export async function streamTrip(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  const outcome: { plan: TravelPlan | null; failure: string | null } = {
+  const outcome: {
+    plan: TravelPlan | null
+    tripId: string | null
+    failure: string | null
+  } = {
     plan: null,
+    tripId: null,
     failure: null,
   }
 
@@ -143,8 +156,15 @@ export async function streamTrip(
       const progress = asProgress(parsed.data)
       if (progress) onProgress?.(progress)
     } else if (parsed.event === 'completed') {
-      const data = parsed.data as { plan?: TravelPlan } | null
+      const data = parsed.data as {
+        plan?: TravelPlan
+        trip_id?: string | null
+      } | null
       outcome.plan = data?.plan ?? null
+      outcome.tripId =
+        typeof data?.trip_id === 'string' && data.trip_id.length > 0
+          ? data.trip_id
+          : null
     } else if (parsed.event === 'error') {
       const data = parsed.data as { message?: string } | null
       outcome.failure = data?.message ?? 'Trip planning failed.'
@@ -175,5 +195,5 @@ export async function streamTrip(
 
   if (outcome.failure !== null) throw new ApiError(outcome.failure)
   if (!outcome.plan) throw new ApiError('The planning service returned no plan.')
-  return outcome.plan
+  return { plan: outcome.plan, tripId: outcome.tripId }
 }

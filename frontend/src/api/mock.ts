@@ -10,7 +10,11 @@ import type {
   TripRecord,
   WeatherForecast,
 } from '../types/api'
-import type { StreamTripOptions, TripProgressEvent } from './stream'
+import type {
+  StreamTripOptions,
+  StreamTripResult,
+  TripProgressEvent,
+} from './stream'
 
 /**
  * Local mock mode for exercising the full success flow without the backend.
@@ -455,17 +459,22 @@ export async function mockApiRequest<T>(
 
   const url = new URL(path, 'https://mock.local')
   if (url.pathname === '/api/v1/trips') {
-    // Creation returns a local plan; the history list is empty in mock mode.
+    // Creation returns a saved-trip record; the history list is empty in mock mode.
     if (options.method === 'POST') {
       const plan = buildMockPlan(options.body as TravelRequest)
       mockLastPlan = plan
-      return plan as T
+      return mockTripRecord(plan) as T
     }
     return [] as unknown as T
   }
   if (/^\/api\/v1\/trips\/[^/]+\/hotel$/.test(url.pathname)) {
     const body = (options.body ?? {}) as { hotel_id?: string }
     return reselectMockHotel(String(body.hotel_id)) as T
+  }
+  if (/^\/api\/v1\/trips\/[^/]+$/.test(url.pathname)) {
+    // Opening the last generated mock trip (the results page loads it by id).
+    if (!mockLastPlan) throw new Error('No mock trip has been generated yet.')
+    return mockTripRecord(mockLastPlan) as T
   }
   if (url.pathname === '/api/v1/places/cities') {
     const text = url.searchParams.get('text') ?? ''
@@ -494,7 +503,7 @@ const MOCK_STAGES: { stage: string; message: string }[] = [
 export async function mockStreamTrip(
   request: TravelRequest,
   options: StreamTripOptions = {},
-): Promise<TravelPlan> {
+): Promise<StreamTripResult> {
   const { onProgress, signal } = options
   const stages = [...MOCK_STAGES]
   if (request.telegram_chat_id) {
@@ -513,5 +522,7 @@ export async function mockStreamTrip(
     } satisfies TripProgressEvent)
   }
 
-  return buildMockPlan(request)
+  const plan = buildMockPlan(request)
+  mockLastPlan = plan
+  return { plan, tripId: 'mock-trip' }
 }
