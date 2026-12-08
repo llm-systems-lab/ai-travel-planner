@@ -182,7 +182,8 @@ async def test_create_trip_persists_and_lists(
     )
 
     assert response.status_code == 200
-    assert response.json()["currency"] == "EUR"
+    body = response.json()
+    assert body["plan"]["currency"] == "EUR"
 
     async with session_factory() as session:
         rows = (await session.execute(select(Trip))).scalars().all()
@@ -190,6 +191,9 @@ async def test_create_trip_persists_and_lists(
     assert str(rows[0].client_id) == CLIENT_A
     assert rows[0].origin == "Warsaw, Poland"
     assert rows[0].plan["currency"] == "EUR"
+    # The response is the saved trip record: its id matches the stored row.
+    assert body["id"] == str(rows[0].id)
+    assert body["plan"]["request"]["origin"] == "Warsaw, Poland"
 
     listing = await client.get("/api/v1/trips", headers={"X-Client-ID": CLIENT_A})
     assert listing.status_code == 200

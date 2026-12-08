@@ -328,9 +328,11 @@ class TripSummary(BaseModel):
 
     Carries the fields the history UI needs to render a card (travelers,
     estimated cost and the destination coordinates used for a map preview).
+    ``id`` is set for every stored trip; it is ``None`` only for the immediate
+    response of a plan that could not be persisted (no database configured).
     """
 
-    id: UUID
+    id: UUID | None = None
     origin: str
     destination: str
     departure_date: date

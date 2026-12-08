@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -170,21 +171,47 @@ def _trip_record(trip: Trip) -> TripRecord:
     )
 
 
+def _unsaved_record(plan: TravelPlan) -> TripRecord:
+    """Record for a plan that was not persisted (no database configured).
+
+    Mirrors a stored trip with ``id=None`` so the caller still receives the plan
+    and its summary without a database write.
+    """
+    request = plan.request
+    latitude, longitude = _destination_coordinates(plan.model_dump(mode="json"))
+    return TripRecord(
+        id=None,
+        origin=request.origin,
+        destination=request.destination,
+        departure_date=request.departure_date,
+        return_date=request.return_date,
+        created_at=datetime.now(UTC),
+        adults=request.adults,
+        children_ages=list(request.children_ages),
+        estimated_total_cost=plan.estimated_total_cost,
+        currency=plan.currency,
+        destination_latitude=latitude,
+        destination_longitude=longitude,
+        plan=plan,
+    )
+
+
 async def _persist_trip(
     repository: TripRepository | None,
     client_id: UUID,
     plan: TravelPlan,
-) -> None:
+) -> Trip | None:
     """Store the generated plan when persistence is configured.
 
     Best-effort by design: a storage failure is logged but never fails an
-    otherwise successful plan, so the existing API response contract holds even
-    when the database is unavailable.
+    otherwise successful plan. Returns the stored trip, or ``None`` when
+    persistence is disabled or the write failed. Called at most once per
+    successful generation, so exactly one row is written.
     """
     if repository is None:
-        return
+        return None
     try:
-        await repository.create(
+        return await repository.create(
             client_id=client_id,
             origin=plan.request.origin,
             destination=plan.request.destination,
@@ -194,22 +221,25 @@ async def _persist_trip(
         )
     except SQLAlchemyError:
         logger.exception("Failed to persist the generated trip.")
+        return None
 
 
-@router.post("/trips", response_model=TravelPlan)
+@router.post("/trips", response_model=TripRecord)
 async def create_trip(
     request: TravelRequest,
     workflow: Annotated[Any, Depends(get_graph)],
     client_id: ClientId,
     repository: Annotated[TripRepository | None, Depends(get_trip_repository)],
-) -> TravelPlan:
-    """Plan a trip and return the resulting :class:`TravelPlan`.
+) -> TripRecord:
+    """Plan a trip and return the saved trip record (``id`` + ``plan``).
 
     Runs the existing LangGraph workflow asynchronously. The workflow itself
     delivers the plan via Telegram when appropriate, so this endpoint never
     sends a notification on its own. Provider and planning failures are reported
     as a generic ``502`` without exposing internal details. On success the plan
-    is stored for the client (``X-Client-ID``) when persistence is configured.
+    is stored once for the client (``X-Client-ID``) when persistence is
+    configured, and the stored record is returned; when persistence is disabled
+    the record carries ``id: null``.
     """
     config = run_config()
     try:
@@ -232,8 +262,10 @@ async def create_trip(
             detail=PLANNING_FAILED_DETAIL,
         ) from None
 
-    await _persist_trip(repository, client_id, plan)
-    return plan
+    trip = await _persist_trip(repository, client_id, plan)
+    if trip is None:
+        return _unsaved_record(plan)
+    return _trip_record(trip)
 
 
 @router.get("/trips", response_model=list[TripSummary])
@@ -332,16 +364,17 @@ async def stream_trip(
 
     Accepts the same body as ``POST /api/v1/trips`` and runs the identical
     workflow once, emitting ``progress`` events from real LangGraph node
-    lifecycle events, then a ``completed`` event with the flat ``TravelPlan`` (or
-    an ``error`` event on failure). On success the plan is stored once for the
-    client (``X-Client-ID``) when persistence is configured; the non-streaming
-    endpoint is unchanged.
+    lifecycle events, then a ``completed`` event carrying the flat ``TravelPlan``
+    plus the persisted ``trip_id`` (or an ``error`` event on failure). On success
+    the plan is stored once for the client (``X-Client-ID``) when persistence is
+    configured; the ``completed`` event exposes the stored trip's id.
     """
     state = create_initial_state(request)
     config = run_config()
 
-    async def _persist_completed(plan: TravelPlan) -> None:
-        await _persist_trip(repository, client_id, plan)
+    async def _persist_completed(plan: TravelPlan) -> UUID | None:
+        trip = await _persist_trip(repository, client_id, plan)
+        return trip.id if trip is not None else None
 
     return StreamingResponse(
         stream_progress(workflow, state, config, on_completed=_persist_completed),
