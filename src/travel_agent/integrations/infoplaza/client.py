@@ -27,6 +27,37 @@ class InfoplazaError(RuntimeError):
     """Raised when an Infoplaza request cannot be completed."""
 
 
+def _error_detail(payload: dict[str, Any]) -> str:
+    """Return a short, log-safe message from an unsuccessful envelope."""
+    error = payload.get("error")
+    if isinstance(error, dict):
+        detail = error.get("message") or error.get("code")
+        if detail:
+            return str(detail)
+    elif error:
+        return str(error)
+    message = payload.get("message")
+    if message:
+        return str(message)
+    return "the request was not successful"
+
+
+def _unwrap_response(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the forecast object from the Infoplaza response envelope.
+
+    Infoplaza wraps every response as ``{"success": bool, "data": {...}, ...}``;
+    the forecast lives under ``data``. An unsuccessful envelope raises
+    :class:`InfoplazaError` instead of yielding an empty forecast, and a response
+    that is not wrapped is returned unchanged.
+    """
+    if payload.get("success") is False:
+        raise InfoplazaError(f"Infoplaza error: {_error_detail(payload)}")
+    data = payload.get("data")
+    if isinstance(data, dict):
+        return data
+    return payload
+
+
 class InfoplazaClient:
     """Async Infoplaza client for daily weather forecasts.
 
@@ -105,7 +136,7 @@ class InfoplazaClient:
         if not isinstance(data, dict):
             raise InfoplazaError("Infoplaza returned an unexpected response type.")
 
-        return data
+        return _unwrap_response(data)
 
     async def get_forecast(
         self,

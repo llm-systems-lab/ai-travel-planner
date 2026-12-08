@@ -32,7 +32,9 @@ async def test_get_forecast_sends_expected_params() -> None:
         captured_path = request.url.path
         captured.update(dict(request.url.params))
         captured_headers.update(request.headers)
-        return httpx.Response(200, json={"daily": []})
+        return httpx.Response(
+            200, json={"success": True, "data": {"daily": []}, "meta": {}}
+        )
 
     async with make_client(handler) as client:
         result = await client.get_forecast(latitude=52.52, longitude=13.41)
@@ -44,6 +46,30 @@ async def test_get_forecast_sends_expected_params() -> None:
     assert captured["max_daily"] == "5"
     assert "max_hourly" not in captured
     assert captured_headers["x-api-key"] == API_KEY
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_returns_unwrapped_payload_unchanged() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"daily": []})
+
+    async with make_client(handler) as client:
+        result = await client.get_forecast(latitude=52.52, longitude=13.41)
+
+    assert result == {"daily": []}
+
+
+@pytest.mark.asyncio
+async def test_unsuccessful_envelope_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"success": False, "error": {"message": "Quota exceeded"}},
+        )
+
+    async with make_client(handler) as client:
+        with pytest.raises(InfoplazaError, match="Quota exceeded"):
+            await client.get_forecast(latitude=52.52, longitude=13.41)
 
 
 @pytest.mark.asyncio
