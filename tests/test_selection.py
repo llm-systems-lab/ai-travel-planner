@@ -7,11 +7,7 @@ import pytest
 
 from travel_agent.flights import flight_quality_scores
 from travel_agent.graph import nodes
-from travel_agent.hotels import (
-    MAX_HOTELS,
-    MAX_HOTELS_WITHIN_BUDGET,
-    group_hotels_by_budget,
-)
+from travel_agent.hotels import group_hotels_by_budget
 from travel_agent.schemas import FlightOption, HotelOption, TravelRequest
 from travel_agent.selection import select_transport_options
 
@@ -382,7 +378,7 @@ def test_hotel_exactly_at_remaining_budget_is_kept() -> None:
     assert selection.selected_hotel is hotel
 
 
-def test_hotel_above_remaining_budget_is_shown_in_a_higher_tier() -> None:
+def test_hotel_above_remaining_budget_is_still_shown() -> None:
     flight = round_trip("200")  # budget 500 -> remaining 300
     within = make_hotel(name="Within", price_total="250", rating=4.0)
     over = make_hotel(name="Over", price_total="301", rating=5.0)
@@ -391,8 +387,8 @@ def test_hotel_above_remaining_budget_is_shown_in_a_higher_tier() -> None:
         [flight], [within, over], make_request(total_budget=500.0)
     )
 
-    # 301 is within 30% of 300, so it is shown, but the within-budget hotel
-    # leads the list and is selected for the cost estimate.
+    # The over-budget hotel is preserved; the within-budget hotel leads the list
+    # and is selected for the cost estimate.
     names = [hotel.name for hotel in selection.hotels]
     assert names[0] == "Within"
     assert "Over" in names
@@ -408,11 +404,11 @@ def test_flight_exceeding_budget_keeps_cheapest_fallback_and_warns() -> None:
         [flight], [cheap, pricey], make_request(total_budget=500.0)
     )
 
-    # Every hotel is over the (negative) remaining budget, so both are shown in
-    # the over-budget tier, but the cheapest is selected and reported.
+    # Every hotel is over the (negative) remaining budget, so the cheapest is
+    # selected and reported while both are preserved.
     assert selection.hotels[0] is cheap
     assert pricey in selection.hotels
-    assert len(selection.hotels) <= 7
+    assert len(selection.hotels) == 2
     assert selection.selected_hotel is cheap
     assert any("remaining budget" in note for note in selection.notes)
     assert any("cheapest available hotel" in note for note in selection.notes)
@@ -451,7 +447,7 @@ def test_one_way_priced_flight_does_not_filter_a_round_trip() -> None:
     assert {hotel.name for hotel in selection.hotels} == {"A", "B"}
 
 
-def test_hotels_with_other_or_unknown_currency_are_not_compared() -> None:
+def test_different_currency_and_unpriced_hotels_are_preserved() -> None:
     flight = round_trip("100")  # budget 500 -> remaining 400
     eur = make_hotel(name="EUR", price_total="300")
     usd = make_hotel(name="USD", price_total="50", currency="USD")
@@ -461,10 +457,12 @@ def test_hotels_with_other_or_unknown_currency_are_not_compared() -> None:
         [flight], [eur, usd, unknown], make_request(total_budget=500.0)
     )
 
+    # Hotels are never dropped for their currency or a missing price; the
+    # selected (comparable) hotel leads and the rest are all retained.
     names = [hotel.name for hotel in selection.hotels]
-    assert names == ["EUR"]
-    assert "USD" not in names
-    assert "Unknown" not in names
+    assert names[0] == "EUR"
+    assert set(names) == {"EUR", "USD", "Unknown"}
+    assert selection.selected_hotel is eur
 
 
 def test_total_stay_price_is_used_not_nightly_price() -> None:
@@ -628,7 +626,7 @@ def test_group_hotels_by_budget_deduplicates_across_tiers() -> None:
     assert [item.name for item in groups["within_budget"]] == ["Dup"]
 
 
-def test_select_transport_options_caps_returned_hotels() -> None:
+def test_select_transport_options_preserves_all_hotels() -> None:
     flight = round_trip("200")
     hotels = [
         make_hotel(
@@ -643,12 +641,12 @@ def test_select_transport_options_caps_returned_hotels() -> None:
         [flight], hotels, make_request(total_budget=1000.0)
     )
 
-    # Remaining budget is 800, so every hotel is within budget; the within tier
-    # is capped, and the overall list never exceeds MAX_HOTELS.
-    assert len(selection.hotels) == MAX_HOTELS_WITHIN_BUDGET
-    assert len(selection.hotels) <= MAX_HOTELS
+    # No cap and no budget filtering: every parsed hotel is returned exactly once,
+    # with the selected hotel first.
+    assert len(selection.hotels) == 20
     assert len({id(hotel) for hotel in selection.hotels}) == len(selection.hotels)
     assert selection.selected_hotel in selection.hotels
+    assert selection.hotels[0] is selection.selected_hotel
 
 
 def test_duplicate_hotel_records_are_collapsed_without_a_false_note() -> None:
@@ -666,3 +664,28 @@ def test_duplicate_hotel_records_are_collapsed_without_a_false_note() -> None:
     assert selection.hotels == [within]
     assert selection.selected_hotel is within
     assert selection.notes == []
+
+
+# --- Categorised plan response ----------------------------------------------
+
+
+def test_build_travel_plan_exposes_all_hotels_in_three_categories() -> None:
+    flight = round_trip("200")
+    cheap = make_hotel(
+        name="Cheap", price_total="100", rating=2.0, hotel_class=2, review_count=10
+    )
+    pricey = make_hotel(
+        name="Pricey", price_total="900", rating=5.0, hotel_class=5, review_count=2000
+    )
+    state = _state(budget=500.0, flight=flight, hotels=[cheap, pricey])
+    state["selected_flight"] = flight
+    state["selected_hotel"] = cheap
+
+    plan = nodes.build_travel_plan(state)
+
+    assert set(plan.hotel_categories) == {"Budget", "Comfort", "Premium"}
+    names = {
+        hotel.name for category in plan.hotel_categories.values() for hotel in category
+    }
+    # The over-budget "Pricey" hotel is still present in the response.
+    assert names == {"Cheap", "Pricey"}

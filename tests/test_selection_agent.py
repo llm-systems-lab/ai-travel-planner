@@ -255,7 +255,7 @@ async def test_model_skipped_when_nothing_fits_budget(
     assert any("budget" in note.lower() for note in update["notes"])
 
 
-def test_build_candidates_excludes_over_budget_pairs() -> None:
+def test_build_candidates_includes_over_budget_pairs() -> None:
     flight = make_flight(price="300")
     cheap = make_hotel(name="Cheap", price_total="100")
     pricey = make_hotel(name="Pricey", price_total="900")
@@ -264,9 +264,13 @@ def test_build_candidates_excludes_over_budget_pairs() -> None:
         [flight], [cheap, pricey], make_request(total_budget=500.0)
     )
 
-    assert [candidate.hotel.name for candidate in candidates] == ["Cheap"]
+    # Over-budget combinations are offered (within-budget first) rather than
+    # excluded, each flagged with its own budget status.
+    assert [candidate.hotel.name for candidate in candidates] == ["Cheap", "Pricey"]
     assert candidates[0].total == Decimal("400")
     assert candidates[0].within_budget is True
+    assert candidates[1].total == Decimal("1200")
+    assert candidates[1].within_budget is False
 
 
 def test_build_candidates_ids_and_cap() -> None:
@@ -290,7 +294,12 @@ def test_build_candidates_mixed_currency_is_incomparable() -> None:
     flight = make_flight(price="100", currency="EUR")
     usd = make_hotel(name="USD", price_total="200", currency="USD")
 
-    assert build_candidates([flight], [usd], make_request(total_budget=1000.0)) == []
+    # Without a comparable total, the pair is still offered with a null total so
+    # quality can decide; no budget filtering discards it.
+    budgeted = build_candidates([flight], [usd], make_request(total_budget=1000.0))
+    assert len(budgeted) == 1
+    assert budgeted[0].total is None
+    assert budgeted[0].within_budget is None
 
     offered = build_candidates([flight], [usd], make_request())
     assert len(offered) == 1
@@ -298,7 +307,7 @@ def test_build_candidates_mixed_currency_is_incomparable() -> None:
     assert offered[0].within_budget is None
 
 
-def test_select_candidate_enforces_budget_and_rejects_unknown_ids() -> None:
+def test_select_candidate_accepts_over_budget_and_rejects_unknown_ids() -> None:
     over = TransportCandidate(
         id="c0",
         flight=make_flight(price="400"),
@@ -309,7 +318,8 @@ def test_select_candidate_enforces_budget_and_rejects_unknown_ids() -> None:
     )
     request = make_request(total_budget=500.0)
 
-    assert select_candidate([over], "c0", request) is None
+    # The budget no longer blocks a selection: the over-budget candidate is valid.
+    assert select_candidate([over], "c0", request) is over
     assert select_candidate([over], "cX", request) is None
 
     within = TransportCandidate(
@@ -321,3 +331,30 @@ def test_select_candidate_enforces_budget_and_rejects_unknown_ids() -> None:
         within_budget=True,
     )
     assert select_candidate([within], "c1", make_request(total_budget=500.0)) is within
+
+
+@pytest.mark.asyncio
+async def test_model_may_choose_an_over_budget_hotel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Budget 300, flight 100: both hotel combinations exceed the budget, but the
+    # budget must not block them from being offered or chosen.
+    flight = make_flight(price="100")
+    cheaper = make_hotel(
+        name="Cheaper", price_total="400", rating=5.0, hotel_class=5, review_count=2000
+    )
+    pricier = make_hotel(
+        name="Pricier", price_total="500", rating=4.0, hotel_class=4, review_count=1000
+    )
+    agent = _FakeAgent(
+        response=SelectionChoice(combination_id="c1", explanation="Worth it.")
+    )
+    calls = _patch_selection(monkeypatch, agent)
+
+    update = await nodes.rank_hotels(
+        _state(budget=300.0, flight=flight, hotels=[cheaper, pricier])
+    )
+
+    assert calls["factories"] == 1
+    assert update["selected_hotel"] is pricier
+    assert update["hotel_options"][0] is pricier

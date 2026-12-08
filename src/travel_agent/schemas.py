@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 TravelPace = Literal["relaxed", "moderate", "packed"]
 MealPeriod = Literal["breakfast", "lunch", "dinner"]
+# Hotel presentation categories, derived deterministically from price and
+# quality signals (never from the provider or the model).
+HotelCategory = Literal["Budget", "Comfort", "Premium"]
 # Single source of truth for the currency-code shape, shared by the domain
 # models, the flight/hotel parsers and the MCP servers.
 CURRENCY_CODE_PATTERN = r"^[A-Z]{3}$"
@@ -277,6 +280,14 @@ class TravelPlan(BaseModel):
     request: TravelRequest
     flight_options: list[FlightOption] = Field(default_factory=list)
     hotel_options: list[HotelOption] = Field(default_factory=list)
+    # Every parsed hotel grouped into ``Budget``/``Comfort``/``Premium``,
+    # ranked by quality within each category. All three categories are present;
+    # over-budget, unpriced and different-currency hotels are preserved here
+    # (never discarded). ``hotel_options`` holds the same hotels with the
+    # selected one first.
+    hotel_categories: dict[HotelCategory, list[HotelOption]] = Field(
+        default_factory=dict
+    )
     weather: WeatherForecast | None = None
     places: list[Place] = Field(default_factory=list)
     itinerary: list[ItineraryDay] = Field(default_factory=list)

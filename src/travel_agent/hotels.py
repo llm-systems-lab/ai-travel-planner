@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from travel_agent.places import normalize_name, tool_message_payload
 from travel_agent.schemas import (
+    HotelCategory,
     HotelOption,
     Place,
     TravelRequest,
@@ -56,6 +57,18 @@ _PREFERENCE_WEIGHT = 1.0  # user hotel preferences
 _NEUTRAL = 0.5
 _LOCATION_SCALE_KM = 5.0
 _MAX_REVIEWS = 2000
+
+# Hotel presentation categories. A hotel's position blends its quality (location,
+# rating, reviews, class, preferences) with its price position, so a hotel is
+# never categorised ``Premium`` merely for exceeding the budget: its quality still
+# has to justify it. Weights and thresholds are documented and deterministic.
+HOTEL_CATEGORY_ORDER: tuple[HotelCategory, ...] = ("Budget", "Comfort", "Premium")
+_CATEGORY_QUALITY_WEIGHT = 0.65
+_CATEGORY_PRICE_WEIGHT = 0.35
+_CATEGORY_PREMIUM_THRESHOLD = 0.62
+_CATEGORY_COMFORT_THRESHOLD = 0.38
+# Above the reference budget, price position saturates at +50% over budget.
+_CATEGORY_OVER_BUDGET_SATURATION = Decimal("0.5")
 
 # Only unambiguous symbols are mapped here. ``$`` is deliberately excluded
 # because it is shared by USD, CAD, AUD, NZD, HKD, SGD and others, so a bare
@@ -424,6 +437,116 @@ def hotel_quality_scores(
         + _PREFERENCE_WEIGHT * _preference_score(hotel, preferences)
         for hotel in hotels
     ]
+
+
+def _normalize_scores(scores: list[float]) -> list[float]:
+    """Min-max normalise scores to 0..1; all-equal (or empty) become neutral 0.5."""
+    if not scores:
+        return []
+    low, high = min(scores), max(scores)
+    if high == low:
+        return [_NEUTRAL] * len(scores)
+    return [(score - low) / (high - low) for score in scores]
+
+
+def _relative_price_position(
+    hotel: HotelOption, bounds: dict[str, tuple[Decimal, Decimal]]
+) -> float:
+    """Price position within the hotel's own currency: cheapest 0, priciest 1.
+
+    Hotels with no known price or currency are neutral (0.5): their price cannot
+    be compared, so it neither promotes nor demotes them.
+    """
+    price = _nightly_price(hotel)
+    if price is None or hotel.currency is None:
+        return _NEUTRAL
+    group = bounds.get(hotel.currency)
+    if group is None:
+        return _NEUTRAL
+    low, high = group
+    if high == low:
+        return _NEUTRAL
+    return float((price - low) / (high - low))
+
+
+def _category_price_position(
+    hotel: HotelOption,
+    reference_budget: Decimal | None,
+    currency: str,
+    bounds: dict[str, tuple[Decimal, Decimal]],
+) -> float:
+    """Price position relative to the budget when comparable, else within currency.
+
+    With a usable reference budget the hotel's total stay price is mapped so a
+    free/very cheap stay sits near 0, a stay exactly at the budget sits at 0.5,
+    and stays this far above the budget (or more) saturate at 1.0. Without a
+    comparable budget the within-currency nightly position is used instead, so a
+    different-currency or unpriced hotel is still categorised (neutrally).
+    """
+    if (
+        reference_budget is not None
+        and reference_budget > 0
+        and hotel.currency == currency
+        and hotel.price_total is not None
+    ):
+        ratio = hotel.price_total / reference_budget
+        if ratio <= 1:
+            return float(ratio) * _NEUTRAL
+        over = (ratio - 1) / _CATEGORY_OVER_BUDGET_SATURATION
+        return _NEUTRAL + _NEUTRAL * min(float(over), 1.0)
+    return _relative_price_position(hotel, bounds)
+
+
+def categorize_hotels(
+    hotels: list[HotelOption],
+    request: TravelRequest,
+    places: list[Place] | None = None,
+    city_centre: tuple[float, float] | None = None,
+    reference_budget: Decimal | None = None,
+) -> dict[str, list[HotelOption]]:
+    """Group hotels into ``Budget``, ``Comfort`` and ``Premium`` categories.
+
+    Every hotel is categorised and kept: none are dropped for exceeding the
+    budget or for having an unknown or different-currency price. A hotel's
+    position blends its quality (location, rating, reviews, class, preferences)
+    with its price position relative to ``reference_budget`` (or within its own
+    currency when no budget is comparable), so an over-budget hotel is only
+    ``Premium`` when its quality supports it. Hotels are ranked by quality within
+    each category. All three categories are always present (possibly empty).
+    """
+    groups: dict[str, list[HotelOption]] = {
+        category: [] for category in HOTEL_CATEGORY_ORDER
+    }
+    if not hotels:
+        return groups
+
+    quality = hotel_quality_scores(hotels, request, places, city_centre)
+    normalized = _normalize_scores(quality)
+    bounds = _price_bounds(hotels)
+
+    entries: list[tuple[str, int, HotelOption, float]] = []
+    for index, hotel in enumerate(hotels):
+        price_position = _category_price_position(
+            hotel, reference_budget, request.currency, bounds
+        )
+        position = (
+            _CATEGORY_QUALITY_WEIGHT * normalized[index]
+            + _CATEGORY_PRICE_WEIGHT * price_position
+        )
+        if position >= _CATEGORY_PREMIUM_THRESHOLD:
+            category = "Premium"
+        elif position >= _CATEGORY_COMFORT_THRESHOLD:
+            category = "Comfort"
+        else:
+            category = "Budget"
+        entries.append((category, index, hotel, quality[index]))
+
+    for category in HOTEL_CATEGORY_ORDER:
+        members = [entry for entry in entries if entry[0] == category]
+        members.sort(key=lambda entry: (-entry[3], entry[1]))
+        groups[category] = [entry[2] for entry in members]
+
+    return groups
 
 
 @dataclass(frozen=True)

@@ -793,7 +793,7 @@ def test_graph_has_rank_hotels_between_research_and_itinerary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rank_hotels_node_limits_and_orders() -> None:
+async def test_rank_hotels_node_preserves_all_hotels() -> None:
     state = create_initial_state(make_request())
     state["hotel_options"] = [
         HotelOption(
@@ -809,7 +809,7 @@ async def test_rank_hotels_node_limits_and_orders() -> None:
 
     result = await nodes.rank_hotels(state)
 
-    assert len(result["hotel_options"]) == MAX_HOTELS
+    assert len(result["hotel_options"]) == MAX_HOTELS + 3
 
 
 @pytest.mark.asyncio

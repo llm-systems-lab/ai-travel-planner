@@ -11,9 +11,11 @@ from travel_agent.hotels import (
     STATUS_AVAILABLE,
     STATUS_FAILED,
     STATUS_NO_RESULTS,
+    categorize_hotels,
     dedupe_hotels,
     extract_hotels,
     hotel_from_property,
+    hotel_quality_scores,
     hotels_from_tool_messages,
     parse_price,
     rank_hotels,
@@ -612,3 +614,103 @@ def test_extract_hotels_present_is_available() -> None:
 
     assert extraction.status == STATUS_AVAILABLE
     assert [hotel.name for hotel in extraction.hotels] == ["Central Hotel"]
+
+
+# --- Presentation categories (Budget / Comfort / Premium) -------------------
+
+
+def test_categorize_hotels_always_returns_three_categories() -> None:
+    groups = categorize_hotels([make_hotel("H0"), make_hotel("H1")], make_request())
+
+    assert set(groups) == {"Budget", "Comfort", "Premium"}
+
+
+def test_categorize_hotels_empty_returns_three_empty_categories() -> None:
+    groups = categorize_hotels([], make_request())
+
+    assert groups == {"Budget": [], "Comfort": [], "Premium": []}
+
+
+def test_categorize_hotels_uses_quality_signals() -> None:
+    high = make_hotel("High", rating=5.0, hotel_class=5, review_count=2000)
+    low = make_hotel("Low", rating=1.0, hotel_class=1, review_count=0)
+
+    groups = categorize_hotels([high, low], make_request())
+
+    assert groups["Premium"] == [high]
+    assert groups["Budget"] == [low]
+
+
+def test_categorize_hotels_over_budget_is_not_automatically_premium() -> None:
+    # Both hotels cost the same over-budget amount; only the genuinely high-
+    # quality one is Premium, the poor one is not promoted by price alone.
+    lux = make_hotel(
+        "Lux",
+        price_total=Decimal("400"),
+        rating=5.0,
+        hotel_class=5,
+        review_count=2000,
+    )
+    poor = make_hotel(
+        "Poor",
+        price_total=Decimal("400"),
+        rating=1.0,
+        hotel_class=1,
+        review_count=0,
+    )
+
+    groups = categorize_hotels(
+        [lux, poor], make_request(total_budget=500.0), reference_budget=Decimal("100")
+    )
+
+    assert groups["Premium"] == [lux]
+    assert poor not in groups["Premium"]
+
+
+def test_categorize_hotels_preserves_unpriced_and_other_currency() -> None:
+    eur = make_hotel("EUR", price_total=Decimal("100"))
+    usd = make_hotel("USD", price_total=Decimal("100"), currency="USD")
+    unpriced = make_hotel("NoPrice")
+
+    groups = categorize_hotels([eur, usd, unpriced], make_request())
+
+    names = {hotel.name for category in groups.values() for hotel in category}
+    assert names == {"EUR", "USD", "NoPrice"}
+
+
+def test_categorize_hotels_ranks_by_quality_within_category() -> None:
+    hotels = [
+        make_hotel(
+            "A",
+            rating=5.0,
+            hotel_class=5,
+            review_count=2000,
+            price_total=Decimal("100"),
+        ),
+        make_hotel(
+            "B",
+            rating=3.0,
+            hotel_class=3,
+            review_count=500,
+            price_total=Decimal("120"),
+        ),
+        make_hotel(
+            "C",
+            rating=1.0,
+            hotel_class=1,
+            review_count=0,
+            price_total=Decimal("140"),
+        ),
+    ]
+    request = make_request()
+    groups = categorize_hotels(hotels, request)
+    scores = {
+        hotel.name: score
+        for hotel, score in zip(
+            hotels, hotel_quality_scores(hotels, request), strict=True
+        )
+    }
+
+    for category in ("Budget", "Comfort", "Premium"):
+        ordered = [scores[hotel.name] for hotel in groups[category]]
+        assert ordered == sorted(ordered, reverse=True)

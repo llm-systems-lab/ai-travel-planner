@@ -33,6 +33,7 @@ from travel_agent.hotels import (
     STATUS_NOT_CALLED as HOTELS_NOT_CALLED,
 )
 from travel_agent.hotels import (
+    categorize_hotels,
     extract_hotels,
 )
 from travel_agent.integrations.geoapify import (
@@ -71,6 +72,7 @@ from travel_agent.schemas import (
 from travel_agent.selection import (
     TransportCandidate,
     TransportSelection,
+    _remaining_hotel_budget,
     build_candidates,
     select_candidate,
     select_transport_options,
@@ -1955,6 +1957,21 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
     """
     request = state["request"]
     cost = _estimate_total_cost(state)
+    hotel_options = _selected_first(
+        list(state.get("hotel_options", [])), state.get("selected_hotel")
+    )
+    weather = state.get("weather")
+    centre = (weather.latitude, weather.longitude) if weather is not None else None
+    # Categorise every returned hotel (over-budget, unpriced and other-currency
+    # included) against the remaining budget after the selected flight; the
+    # budget guides the category, it never removes an option.
+    hotel_categories = categorize_hotels(
+        hotel_options,
+        request,
+        places=state.get("places"),
+        city_centre=centre,
+        reference_budget=_remaining_hotel_budget(state.get("selected_flight"), request),
+    )
     notes = [*state.get("notes", []), *_missing_data_notes(state)]
     if cost is None:
         notes.append(_cost_unavailable_note(state))
@@ -1963,10 +1980,9 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
         flight_options=_selected_first(
             list(state.get("flight_options", [])), state.get("selected_flight")
         ),
-        hotel_options=_selected_first(
-            list(state.get("hotel_options", [])), state.get("selected_hotel")
-        ),
-        weather=state.get("weather"),
+        hotel_options=hotel_options,
+        hotel_categories=hotel_categories,
+        weather=weather,
         places=list(state.get("places", [])),
         itinerary=list(state.get("itinerary", [])),
         estimated_total_cost=cost,
