@@ -12,6 +12,7 @@ from langchain.agents import create_agent
 from pydantic import BaseModel, Field
 
 from travel_agent.agents.itinerary import build_gemini_model
+from travel_agent.agents.prompt_safety import SECURITY_RULES
 
 
 class SelectionChoice(BaseModel):
@@ -43,7 +44,7 @@ SYSTEM_PROMPT = (
     "list. Never invent an id, a flight, a hotel or a price, and never modify the "
     "provided data.\n"
     "- Keep the explanation to one or two sentences."
-)
+) + SECURITY_RULES
 
 
 def create_selection_agent() -> Any:

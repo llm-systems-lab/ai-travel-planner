@@ -297,6 +297,30 @@ async def test_get_trip_is_scoped_to_client(
     assert other.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_get_trip_tolerates_legacy_unsupported_currency(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan = _plan()
+    legacy = plan.model_copy(
+        update={"request": plan.request.model_copy(update={"currency": "NGN"})}
+    )
+    trip = await _seed(
+        session_factory,
+        client_id=CLIENT_A,
+        origin="Warsaw, Poland",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        plan=legacy,
+    )
+
+    response = await client.get(
+        f"/api/v1/trips/{trip.id}", headers={"X-Client-ID": CLIENT_A}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["plan"]["request"]["currency"] == "NGN"
+
+
 # --- delete ------------------------------------------------------------------
 
 

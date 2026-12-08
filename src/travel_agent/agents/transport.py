@@ -7,7 +7,6 @@ The agent reuses the existing Travel Search MCP Server (``search_flights`` and
 """
 
 import logging
-import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -20,7 +19,9 @@ from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.prompt_safety import SECURITY_RULES
 from travel_agent.config import Settings, get_settings
+from travel_agent.mcp_servers.env import server_env
 from travel_agent.paths import project_root
 from travel_agent.schemas import FlightOption, HotelOption
 
@@ -105,7 +106,7 @@ SYSTEM_PROMPT = (
     "successful search that returned no offers.\n"
     "- Never claim that a booking has been made; you only present options.\n"
     "- Avoid unnecessary repeated searches for the same request."
-)
+) + SECURITY_RULES
 
 
 def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:
@@ -126,11 +127,12 @@ def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerative
     )
 
 
-def _server_config(module: str) -> dict[str, Any]:
+def _server_config(module: str, required_env: dict[str, str | None]) -> dict[str, Any]:
     """Build a stdio MCP server config for a ``travel_agent`` server module.
 
     Servers run from the project root via ``uv run --project`` and the src
-    layout is added to ``PYTHONPATH`` so they can import ``travel_agent``.
+    layout is added to ``PYTHONPATH`` so they can import ``travel_agent``. Only
+    the environment variables the server needs are passed through.
     """
     return {
         "command": "uv",
@@ -143,19 +145,22 @@ def _server_config(module: str) -> dict[str, Any]:
             "-m",
             module,
         ],
-        "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+        "env": server_env({"PYTHONPATH": str(PROJECT_ROOT / "src"), **required_env}),
     }
 
 
 def build_mcp_config() -> dict[str, Any]:
     """MCPAdapter configuration for the Travel Search and Travel Discovery servers."""
+    settings = get_settings()
     return {
         "mcpServers": {
             "travel-search": _server_config(
-                "travel_agent.mcp_servers.travel_search.server"
+                "travel_agent.mcp_servers.travel_search.server",
+                {"SERPAPI_API_KEY": settings.serpapi_api_key},
             ),
             "travel-discovery": _server_config(
-                "travel_agent.mcp_servers.travel_discovery.server"
+                "travel_agent.mcp_servers.travel_discovery.server",
+                {"GEOAPIFY_API_KEY": settings.geoapify_api_key},
             ),
         }
     }
@@ -202,6 +207,26 @@ def _with_flight_logging(tool: BaseTool) -> BaseTool:
     return tool.model_copy(update={"coroutine": logged})
 
 
+def _with_forced_currency(tool: BaseTool, currency: str | None) -> BaseTool:
+    """Force the authoritative request currency onto flight/hotel search calls.
+
+    The currency comes from Python (``request.currency``), never from the LLM: any
+    ``currency`` argument the model supplies is overwritten so the MCP tool always
+    receives the requested currency.
+    """
+    if currency is None or tool.name not in (FLIGHT_TOOL_NAME, HOTEL_TOOL_NAME):
+        return tool
+    coroutine = getattr(tool, "coroutine", None)
+    if coroutine is None:
+        return tool
+
+    async def forced(*args: Any, **kwargs: Any) -> Any:
+        kwargs["currency"] = currency
+        return await coroutine(*args, **kwargs)
+
+    return tool.model_copy(update={"coroutine": forced})
+
+
 def _research_tools_completed(request: ModelRequest[Any]) -> bool:
     """Return True once both required search tools have produced a ToolMessage."""
     called = {
@@ -242,18 +267,20 @@ class RequireResearchToolsMiddleware(AgentMiddleware):
         return await handler(request.override(response_format=None, tool_choice="any"))
 
 
-async def create_transport_agent() -> Any:
+async def create_transport_agent(currency: str | None = None) -> Any:
     """Create the Transport Agent with the Travel Search MCP tools loaded.
 
-    The agent is built inside the ``MCPAdapter`` context and returned after the
-    context exits. The tools keep their MCP client and open a short-lived
-    session per invocation, so the agent stays callable afterwards.
+    ``currency`` is the trip's requested currency (``request.currency``); it is
+    forced onto every flight and hotel search call so the model cannot change or
+    omit it. The agent is built inside the ``MCPAdapter`` context and returned
+    after the context exits. The tools keep their MCP client and open a
+    short-lived session per invocation, so the agent stays callable afterwards.
     """
     model = build_gemini_model()
 
     async with MCPAdapter(build_mcp_config()) as adapter:
         tools = [
-            _with_flight_logging(tool)
+            _with_forced_currency(_with_flight_logging(tool), currency)
             for tool in _select_expected_tools(await adapter.list_tools())
         ]
         agent = create_agent(

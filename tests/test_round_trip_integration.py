@@ -116,6 +116,7 @@ async def test_round_trip_flows_from_mcp_response_to_telegram() -> None:
     client = AsyncMock()
     client.search_flights.side_effect = [
         {
+            "search_parameters": {"engine": "google_flights", "currency": "EUR"},
             "best_flights": [
                 _outbound_option(
                     flight_number="LO 1", dep_time="2026-12-15 08:00", token="tok-1"
@@ -126,7 +127,11 @@ async def test_round_trip_flows_from_mcp_response_to_telegram() -> None:
             ],
             "other_flights": [],
         },
-        {"best_flights": [_return_option()], "other_flights": []},
+        {
+            "search_parameters": {"engine": "google_flights", "currency": "EUR"},
+            "best_flights": [_return_option()],
+            "other_flights": [],
+        },
     ]
     ctx = _context(client)
 
@@ -209,6 +214,7 @@ async def test_round_trip_flows_from_mcp_response_to_telegram() -> None:
 async def test_round_trip_without_return_details_is_conservative() -> None:
     client = AsyncMock()
     client.search_flights.return_value = {
+        "search_parameters": {"engine": "google_flights", "currency": "EUR"},
         "best_flights": [
             _outbound_option(
                 flight_number="LO 1", dep_time="2026-12-15 08:00", token=None

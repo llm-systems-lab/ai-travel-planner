@@ -9,6 +9,12 @@ import pytest
 from pydantic import ValidationError
 
 from travel_agent.schemas import (
+    MAX_ADDITIONAL_NOTES_LENGTH,
+    MAX_LOCATION_LENGTH,
+    MAX_PREFERENCE_ITEM_LENGTH,
+    MAX_PREFERENCE_ITEMS,
+    STORED_PLAN_CONTEXT,
+    SUPPORTED_CURRENCIES,
     DailyWeather,
     FlightOption,
     HotelOption,
@@ -18,6 +24,8 @@ from travel_agent.schemas import (
     TravelPlan,
     TravelRequest,
     WeatherForecast,
+    is_valid_telegram_chat_id,
+    supported_currency,
 )
 
 
@@ -147,10 +155,66 @@ def test_invalid_budget(budget: float) -> None:
         TravelRequest(**{**base_kwargs(), "total_budget": budget})
 
 
-@pytest.mark.parametrize("currency", ["eur", "EU", "EURO", "12A", "E1R"])
+@pytest.mark.parametrize("currency", ["eur", "EU", "EURO", "12A", "E1R", "XYZ"])
 def test_invalid_currency(currency: str) -> None:
     with pytest.raises(ValidationError):
         TravelRequest(**{**base_kwargs(), "currency": currency})
+
+
+@pytest.mark.parametrize("currency", ["EUR", "USD", "PLN", "GBP", "JPY"])
+def test_supported_currency_is_accepted(currency: str) -> None:
+    request = TravelRequest(**{**base_kwargs(), "currency": currency})
+
+    assert request.currency == currency
+
+
+def test_all_currency_is_allowed_without_a_budget() -> None:
+    request = TravelRequest(**{**base_kwargs(), "currency": "ALL"})
+
+    assert request.currency == "ALL"
+
+
+def test_all_currency_is_rejected_with_a_budget() -> None:
+    with pytest.raises(ValidationError):
+        TravelRequest(**{**base_kwargs(), "currency": "ALL", "total_budget": 1000.0})
+
+
+def test_supported_currency_allowlist_matches_serpapi_documentation() -> None:
+    assert len(SUPPORTED_CURRENCIES) == 71
+    assert {"EUR", "USD", "GBP", "PLN", "CHF", "JPY", "ALL"} <= SUPPORTED_CURRENCIES
+    # Well-formed but undocumented codes are not in the allowlist.
+    assert SUPPORTED_CURRENCIES.isdisjoint({"XYZ", "NGN", "UGX", "E1R"})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("EUR", "EUR"),
+        ("eur", "EUR"),
+        (" USD ", "USD"),
+        ("PLN", "PLN"),
+        ("XYZ", None),
+        ("EU", None),
+        (123, None),
+        (None, None),
+    ],
+)
+def test_supported_currency_helper(value: object, expected: str | None) -> None:
+    assert supported_currency(value) == expected
+
+
+def test_stored_plan_context_tolerates_legacy_currency() -> None:
+    stored = valid_plan().model_dump()
+    stored["request"]["currency"] = "NGN"
+
+    # New requests reject an unsupported code.
+    with pytest.raises(ValidationError):
+        TravelPlan.model_validate(stored)
+
+    # Loading a previously-persisted plan stays tolerant of legacy currencies.
+    loaded = TravelPlan.model_validate(stored, context=STORED_PLAN_CONTEXT)
+
+    assert loaded.request.currency == "NGN"
 
 
 def test_invalid_travel_pace() -> None:
@@ -165,6 +229,79 @@ def test_invalid_travel_pace() -> None:
 def test_empty_preference_or_interest_items(field: str) -> None:
     with pytest.raises(ValidationError):
         TravelRequest(**{**base_kwargs(), field: ["valid", "  "]})
+
+
+def test_location_fields_have_a_length_limit() -> None:
+    too_long = "x" * (MAX_LOCATION_LENGTH + 1)
+
+    with pytest.raises(ValidationError):
+        TravelRequest(**{**base_kwargs(), "origin": too_long})
+
+    with pytest.raises(ValidationError):
+        TravelRequest(**{**base_kwargs(), "destination": too_long})
+
+
+def test_additional_notes_has_a_length_limit() -> None:
+    with pytest.raises(ValidationError):
+        TravelRequest(
+            **{
+                **base_kwargs(),
+                "additional_notes": "x" * (MAX_ADDITIONAL_NOTES_LENGTH + 1),
+            }
+        )
+
+
+def test_interests_list_has_a_length_limit() -> None:
+    with pytest.raises(ValidationError):
+        TravelRequest(
+            **{
+                **base_kwargs(),
+                "interests": ["ok"] * (MAX_PREFERENCE_ITEMS + 1),
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["interests", "hotel_preferences", "transport_preferences"],
+)
+def test_preference_items_have_a_length_limit(field: str) -> None:
+    with pytest.raises(ValidationError):
+        TravelRequest(
+            **{**base_kwargs(), field: ["x" * (MAX_PREFERENCE_ITEM_LENGTH + 1)]}
+        )
+
+
+@pytest.mark.parametrize("chat_id", ["123456789", "-1001234567890", "@channel_name"])
+def test_valid_telegram_chat_ids(chat_id: str) -> None:
+    request = TravelRequest(**{**base_kwargs(), "telegram_chat_id": chat_id})
+
+    assert request.telegram_chat_id == chat_id
+
+
+@pytest.mark.parametrize(
+    "chat_id",
+    ["test-chat", "not a chat", "12345 67890", "@ab", "x" * 65, "+48123"],
+)
+def test_invalid_telegram_chat_ids(chat_id: str) -> None:
+    with pytest.raises(ValidationError):
+        TravelRequest(**{**base_kwargs(), "telegram_chat_id": chat_id})
+
+
+def test_blank_telegram_chat_id_becomes_none() -> None:
+    request = TravelRequest(**{**base_kwargs(), "telegram_chat_id": "   "})
+
+    assert request.telegram_chat_id is None
+
+
+@pytest.mark.parametrize("chat_id", ["123456789", "-100123", "@channel_name"])
+def test_is_valid_telegram_chat_id_helper_accepts(chat_id: str) -> None:
+    assert is_valid_telegram_chat_id(chat_id)
+
+
+@pytest.mark.parametrize("value", ["test-chat", "", "@ab", 123, None])
+def test_is_valid_telegram_chat_id_helper_rejects(value: object) -> None:
+    assert not is_valid_telegram_chat_id(value)
 
 
 def flight_kwargs(**overrides: Any) -> dict[str, Any]:

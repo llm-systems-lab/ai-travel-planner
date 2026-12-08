@@ -16,6 +16,12 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 
 from travel_agent.integrations.open_meteo import OpenMeteoClient, OpenMeteoError
+from travel_agent.schemas import (
+    MAX_LATITUDE,
+    MAX_LONGITUDE,
+    MIN_LATITUDE,
+    MIN_LONGITUDE,
+)
 
 
 @asynccontextmanager
@@ -42,6 +48,25 @@ _DAILY_FIELDS = (
     "precipitation_sum",
     "wind_speed_10m_max",
 )
+
+# Open-Meteo accepts a forecast horizon of 1 to 16 days.
+MIN_FORECAST_DAYS = 1
+MAX_FORECAST_DAYS = 16
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _require_range(name: str, value: Any, low: int | float, high: int | float) -> None:
+    """Reject an out-of-range MCP tool argument before any HTTP call."""
+    if not _is_number(value) or not (float(low) <= float(value) <= float(high)):
+        raise ValueError(f"{name} must be between {low} and {high}")
+
+
+def _validate_coordinates(latitude: Any, longitude: Any) -> None:
+    _require_range("latitude", latitude, MIN_LATITUDE, MAX_LATITUDE)
+    _require_range("longitude", longitude, MIN_LONGITUDE, MAX_LONGITUDE)
 
 
 def _prune_forecast(response: Any) -> Any:
@@ -130,6 +155,8 @@ async def get_weather_forecast(
     no days (``{"daily": {"time": []}}``) rather than a fallback to today.
     """
     client = _client(ctx)
+    _validate_coordinates(latitude, longitude)
+    _require_range("forecast_days", forecast_days, MIN_FORECAST_DAYS, MAX_FORECAST_DAYS)
     window = _parse_window(start_date, end_date)
     try:
         if window is None:

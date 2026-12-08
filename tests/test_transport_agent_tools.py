@@ -144,7 +144,7 @@ def _install_transport(monkeypatch: pytest.MonkeyPatch, messages: list[Any]) -> 
         async def ainvoke(self, _input: Any) -> dict[str, Any]:
             return {"structured_response": _model_response(), "messages": messages}
 
-    async def fake_create() -> Any:
+    async def fake_create(currency: str | None = None) -> Any:
         return FakeAgent()
 
     monkeypatch.setattr(nodes, "create_transport_agent", fake_create)

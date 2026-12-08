@@ -9,6 +9,7 @@ from mcp.server.mcpserver import Context
 
 from travel_agent.integrations.open_meteo import OpenMeteoError
 from travel_agent.mcp_servers.travel_conditions.server import (
+    MAX_FORECAST_DAYS,
     get_weather_forecast,
     server,
 )
@@ -187,3 +188,57 @@ async def test_get_weather_forecast_out_of_horizon_returns_no_days() -> None:
     )
 
     assert result == {"daily": {"time": []}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("latitude", [90.1, -90.5, 100.0])
+async def test_get_weather_forecast_rejects_out_of_range_latitude(
+    latitude: float,
+) -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="latitude"):
+        await get_weather_forecast(ctx=ctx, latitude=latitude, longitude=13.41)
+
+    client.get_forecast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_weather_forecast_rejects_out_of_range_longitude() -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="longitude"):
+        await get_weather_forecast(ctx=ctx, latitude=52.52, longitude=200.0)
+
+    client.get_forecast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days", [0, -1, MAX_FORECAST_DAYS + 1])
+async def test_get_weather_forecast_rejects_out_of_range_forecast_days(
+    days: int,
+) -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="forecast_days"):
+        await get_weather_forecast(
+            ctx=ctx, latitude=52.52, longitude=13.41, forecast_days=days
+        )
+
+    client.get_forecast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_weather_forecast_accepts_boundary_forecast_days() -> None:
+    client = AsyncMock()
+    client.get_forecast.return_value = {"daily": {"time": []}}
+    ctx = _context(client)
+
+    await get_weather_forecast(
+        ctx=ctx, latitude=52.52, longitude=13.41, forecast_days=MAX_FORECAST_DAYS
+    )
+
+    client.get_forecast.assert_awaited_once_with(52.52, 13.41, MAX_FORECAST_DAYS)

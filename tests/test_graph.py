@@ -37,7 +37,7 @@ def make_request() -> TravelRequest:
         return_date=date(2026, 12, 17),
         adults=1,
         currency="PLN",
-        telegram_chat_id="test-chat",
+        telegram_chat_id="123456789",
     )
 
 
@@ -195,6 +195,7 @@ def transport_tool_messages() -> list[Any]:
         "other_flights": [],
         "return_status": "one_way",
         "requested_currency": "PLN",
+        "confirmed_currency": "PLN",
     }
     hotel_payload = {
         "hotels": [
@@ -261,7 +262,7 @@ def install_agents(
         invoke_error: Any,
         messages: list[Any] | None = None,
     ):
-        async def _factory() -> Any:
+        async def _factory(currency: str | None = None) -> Any:
             recorded.append(name)
             if hook is not None:
                 await hook()
@@ -451,8 +452,33 @@ async def test_notification_uses_request_chat_id(
 
     result = await invoke()
 
-    assert sent_chat_ids == ["test-chat"]
+    assert sent_chat_ids == ["123456789"]
     assert result["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_invalid_chat_id_skips_notification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_agents(monkeypatch)
+    sent_chat_ids: list[str] = []
+
+    async def capture(_text: str, chat_id: str) -> None:
+        sent_chat_ids.append(chat_id)
+
+    monkeypatch.setattr(nodes, "send_plan_notification", capture)
+
+    # By-pass the request-level validator to exercise the notification guard.
+    request = make_request().model_copy(update={"telegram_chat_id": "not a chat"})
+    state = create_initial_state(request)
+    state["final_plan"] = TravelPlan(request=request, currency="PLN")
+
+    result = await nodes.notify_user(state)
+
+    assert sent_chat_ids == []
+    assert result["status"] == "completed"
+    assert any("invalid" in error for error in result["errors"])
+    assert any("not valid" in note for note in result["notes"])
 
 
 @pytest.mark.asyncio
@@ -490,7 +516,7 @@ async def test_global_chat_id_is_not_used_as_fallback(
 
     await invoke()
 
-    assert sent_chat_ids == ["test-chat"]
+    assert sent_chat_ids == ["123456789"]
     assert "global-owner-chat" not in sent_chat_ids
 
 
@@ -3795,6 +3821,7 @@ def _flight_tool_messages(
         "other_flights": [],
         "return_status": "available" if with_return else "missing_token",
         "requested_currency": "PLN",
+        "confirmed_currency": "PLN",
     }
     return [
         AIMessage(
@@ -3824,7 +3851,7 @@ async def test_transport_node_uses_parsed_flights(
         transport_response().flight_options[0].model_copy(update={"airline": "LLM"})
     )
 
-    async def fake_transport_agent() -> Any:
+    async def fake_transport_agent(currency: str | None = None) -> Any:
         return FakeAgent(
             TransportResponse(flight_options=[llm_flight]),
             messages=_flight_tool_messages("PARSED"),
@@ -3842,7 +3869,7 @@ async def test_transport_node_uses_parsed_flights(
 async def test_transport_node_does_not_fall_back_on_malformed_flights(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_transport_agent() -> Any:
+    async def fake_transport_agent(currency: str | None = None) -> Any:
         return FakeAgent(
             TransportResponse(flight_options=transport_response().flight_options),
             messages=[

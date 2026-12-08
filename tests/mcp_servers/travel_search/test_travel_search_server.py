@@ -510,6 +510,7 @@ async def test_search_flights_prunes_unused_provider_fields() -> None:
         "other_flights",
         "return_status",
         "requested_currency",
+        "confirmed_currency",
     }
     option = result["best_flights"][0]
     assert set(option) == {"flights", "total_duration", "price", "departure_token"}
@@ -524,6 +525,151 @@ async def test_search_flights_prunes_unused_provider_fields() -> None:
     assert leg["departure_airport"] == {"id": "WAW", "time": "2026-12-15 08:00"}
     assert "search_metadata" not in result
     assert "carbon_emissions" not in option
+
+
+@pytest.mark.asyncio
+async def test_search_flights_confirms_currency_from_provider_echo() -> None:
+    client = AsyncMock()
+    response = _outbound(token=None)
+    response["search_parameters"] = {"engine": "google_flights", "currency": "EUR"}
+    client.search_flights.return_value = response
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["requested_currency"] == "EUR"
+    assert result["confirmed_currency"] == "EUR"
+
+
+@pytest.mark.asyncio
+async def test_search_flights_currency_unknown_without_provider_echo() -> None:
+    client = AsyncMock()
+    client.search_flights.return_value = _outbound(token=None)
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["requested_currency"] == "EUR"
+    assert result["confirmed_currency"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_flights_currency_unknown_when_echo_differs() -> None:
+    client = AsyncMock()
+    response = _outbound(token=None)
+    response["search_parameters"] = {"engine": "google_flights", "currency": "USD"}
+    client.search_flights.return_value = response
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        currency="EUR",
+        ctx=ctx,
+    )
+
+    assert result["confirmed_currency"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_flights_omitted_currency_is_unknown() -> None:
+    client = AsyncMock()
+    response = _outbound(token=None)
+    response["search_parameters"] = {"engine": "google_flights", "currency": "USD"}
+    client.search_flights.return_value = response
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        ctx=ctx,
+    )
+
+    assert result["requested_currency"] is None
+    assert result["confirmed_currency"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_flights_unsupported_currency_is_unknown() -> None:
+    client = AsyncMock()
+    response = _outbound(token=None)
+    response["search_parameters"] = {"engine": "google_flights", "currency": "XYZ"}
+    client.search_flights.return_value = response
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        currency="XYZ",
+        ctx=ctx,
+    )
+
+    assert result["confirmed_currency"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_flights_round_trip_confirms_when_both_echo() -> None:
+    client = AsyncMock()
+    outbound = _outbound()
+    outbound["search_parameters"] = {"engine": "google_flights", "currency": "PLN"}
+    continuation = {
+        "search_parameters": {"engine": "google_flights", "currency": "PLN"},
+        "best_flights": [_return_option()],
+        "other_flights": [],
+    }
+    client.search_flights.side_effect = [outbound, continuation]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        currency="PLN",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "available"
+    assert result["confirmed_currency"] == "PLN"
+
+
+@pytest.mark.asyncio
+async def test_search_flights_round_trip_unknown_when_continuation_echo_missing() -> (
+    None
+):
+    client = AsyncMock()
+    outbound = _outbound()
+    outbound["search_parameters"] = {"engine": "google_flights", "currency": "PLN"}
+    continuation = {"best_flights": [_return_option()], "other_flights": []}
+    client.search_flights.side_effect = [outbound, continuation]
+    ctx = _context(client)
+
+    result = await search_flights(
+        departure_id="WAW",
+        arrival_id="LHR",
+        outbound_date="2026-12-15",
+        return_date="2026-12-17",
+        currency="PLN",
+        ctx=ctx,
+    )
+
+    assert result["return_status"] == "available"
+    assert result["confirmed_currency"] is None
 
 
 @pytest.mark.asyncio

@@ -173,6 +173,11 @@ def _price_currency(prop: dict[str, Any]) -> str | None:
     When present it is authoritative and takes precedence over symbols. Checked
     sources: the property itself and its ``total_rate`` / ``rate_per_night``
     price objects.
+
+    Unlike the requested currency (validated against ``SUPPORTED_CURRENCIES``),
+    a provider-reported code is accepted for any well-formed three-letter value:
+    the provider is authoritative for the price it quotes, so a currency outside
+    Google Travel's allowlist is preserved rather than dropped.
     """
     code = normalize_currency_code(prop.get("currency"))
     if code is not None:

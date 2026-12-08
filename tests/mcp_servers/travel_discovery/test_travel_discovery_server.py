@@ -11,6 +11,8 @@ from travel_agent.mcp_servers.travel_discovery.server import (
     AIRPORT_SEARCH_RADIUS_METERS,
     DEFAULT_PLACES_LIMIT,
     MAX_AIRPORT_CODES,
+    MAX_PLACE_SEARCH_RADIUS_METERS,
+    MAX_PLACES_LIMIT,
     PLACE_SEARCH_RADIUS_METERS,
     airport_from_feature,
     airports_from_response,
@@ -517,3 +519,108 @@ async def test_geocode_returns_first_feature_only() -> None:
         "lon": 2.2945,
         "formatted": "Paris, France",
     }
+
+
+@pytest.mark.asyncio
+async def test_search_places_accepts_boundary_arguments() -> None:
+    client = AsyncMock()
+    client.search_places.return_value = {"features": []}
+    ctx = _context(client)
+
+    await search_places(
+        ctx=ctx,
+        latitude=90.0,
+        longitude=180.0,
+        categories="tourism.attraction",
+        radius=MAX_PLACE_SEARCH_RADIUS_METERS,
+        limit=MAX_PLACES_LIMIT,
+    )
+
+    client.search_places.assert_awaited_once_with(
+        90.0,
+        180.0,
+        "tourism.attraction",
+        MAX_PLACE_SEARCH_RADIUS_METERS,
+        MAX_PLACES_LIMIT,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("latitude", [90.1, -90.5, 1000.0])
+async def test_search_places_rejects_out_of_range_latitude(latitude: float) -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="latitude"):
+        await search_places(
+            ctx=ctx,
+            latitude=latitude,
+            longitude=2.0,
+            categories="tourism.attraction",
+        )
+
+    client.search_places.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("longitude", [180.1, -180.5, 999.0])
+async def test_search_places_rejects_out_of_range_longitude(longitude: float) -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="longitude"):
+        await search_places(
+            ctx=ctx,
+            latitude=48.0,
+            longitude=longitude,
+            categories="tourism.attraction",
+        )
+
+    client.search_places.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("radius", [0, -1, MAX_PLACE_SEARCH_RADIUS_METERS + 1])
+async def test_search_places_rejects_out_of_range_radius(radius: int) -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="radius"):
+        await search_places(
+            ctx=ctx,
+            latitude=48.0,
+            longitude=2.0,
+            categories="tourism.attraction",
+            radius=radius,
+        )
+
+    client.search_places.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, -5, MAX_PLACES_LIMIT + 1])
+async def test_search_places_rejects_out_of_range_limit(limit: int) -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="limit"):
+        await search_places(
+            ctx=ctx,
+            latitude=48.0,
+            longitude=2.0,
+            categories="tourism.attraction",
+            limit=limit,
+        )
+
+    client.search_places.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_search_airports_rejects_out_of_range_coordinates() -> None:
+    client = AsyncMock()
+    ctx = _context(client)
+
+    with pytest.raises(ValueError, match="latitude"):
+        await search_airports(ctx=ctx, latitude=100.0, longitude=2.0)
+
+    client.search_places.assert_not_awaited()

@@ -15,6 +15,8 @@ from travel_agent.flights import (
 
 TOOL = "travel-search_search_flights"
 
+_UNSET = object()
+
 
 def _leg(
     airline: str = "LOT",
@@ -58,6 +60,7 @@ def _payload(
     *,
     return_status: str | None = None,
     currency: str | None = "PLN",
+    confirmed: Any = _UNSET,
     other: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"best_flights": options, "other_flights": other or []}
@@ -65,6 +68,9 @@ def _payload(
         payload["return_status"] = return_status
     if currency is not None:
         payload["requested_currency"] = currency
+    resolved = currency if confirmed is _UNSET else confirmed
+    if resolved is not None:
+        payload["confirmed_currency"] = resolved
     return payload
 
 
@@ -204,18 +210,36 @@ def test_duplicate_options_are_removed() -> None:
     assert len(extraction.flights) == 1
 
 
-def test_currency_falls_back_when_not_returned() -> None:
-    extraction = extract_flights(_messages(_payload([_option()], currency=None)), "EUR")
-
-    assert extraction.flights[0].currency == "EUR"
-
-
-def test_invalid_requested_currency_falls_back() -> None:
+def test_currency_confirmed_by_provider_is_used() -> None:
     extraction = extract_flights(
-        _messages(_payload([_option()], currency="usd")), "EUR"
+        _messages(_payload([_option()], currency="PLN", confirmed="PLN")), "EUR"
     )
 
-    assert extraction.flights[0].currency == "EUR"
+    assert extraction.flights[0].currency == "PLN"
+
+
+def test_currency_unknown_when_provider_does_not_confirm() -> None:
+    extraction = extract_flights(
+        _messages(_payload([_option()], confirmed=None)), "EUR"
+    )
+
+    assert extraction.flights[0].currency is None
+
+
+def test_currency_mismatch_between_request_and_provider_is_unknown() -> None:
+    extraction = extract_flights(
+        _messages(_payload([_option()], currency="PLN", confirmed="EUR")), "PLN"
+    )
+
+    assert extraction.flights[0].currency is None
+
+
+def test_unsupported_confirmed_currency_is_unknown() -> None:
+    extraction = extract_flights(
+        _messages(_payload([_option()], currency=None, confirmed="XYZ")), "EUR"
+    )
+
+    assert extraction.flights[0].currency is None
 
 
 def test_no_flight_tool_message_is_not_called() -> None:
