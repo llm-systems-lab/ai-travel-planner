@@ -73,7 +73,15 @@ export const tripFormSchema = z
     travel_pace: z.enum(['relaxed', 'moderate', 'packed']),
     hotel_preferences: z.string(),
     additional_notes: z.string(),
-    telegram_chat_id: z.string().trim(),
+    telegram_chat_id: z
+      .string()
+      .trim()
+      .refine(
+        (value) =>
+          value === '' ||
+          z.coerce.number().int().finite().safeParse(value).success,
+        'Enter a numeric chat ID (e.g. 123456789).',
+      ),
   })
   .superRefine((values, ctx) => {
     const origin = values.origin.trim().toLowerCase()
