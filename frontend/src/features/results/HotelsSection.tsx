@@ -1,23 +1,45 @@
-import { Check, ExternalLink, Hotel, Sparkles, Star } from 'lucide-react'
+import { Check, ExternalLink, Hotel, Loader2, Sparkles, Star } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
-import type { HotelOption } from '../../types/api'
+import type { HotelCategory, HotelOption } from '../../types/api'
 
 import { formatDate, formatMoney, nightsBetween, safeUrl } from './format'
 import HotelImages from './HotelImages'
 import SectionCard from './SectionCard'
-import { groupHotelsByBudget } from './hotelTiers'
+import {
+  HOTEL_CATEGORY_META,
+  HOTEL_CATEGORY_ORDER,
+  HOTEL_FIT_LABEL,
+  hotelBudgetFit,
+  hotelKey,
+} from './hotelTiers'
+import type { HotelBudgetFit } from './hotelTiers'
+
+const FIT_CLASS: Record<HotelBudgetFit, string> = {
+  within: 'bg-emerald-50 text-emerald-700',
+  near: 'bg-amber-50 text-amber-700',
+  over: 'bg-red-50 text-red-600',
+  unknown: 'bg-muted text-muted-foreground',
+}
 
 function HotelCard({
   hotel,
   selected,
   recommended,
+  fit,
+  showFit,
+  pending,
+  disabled,
   onSelect,
 }: {
   hotel: HotelOption
   selected: boolean
   recommended: boolean
+  fit: HotelBudgetFit
+  showFit: boolean
+  pending: boolean
+  disabled: boolean
   onSelect: () => void
 }) {
   const price = formatMoney(hotel.price_total, hotel.currency)
@@ -49,10 +71,16 @@ function HotelCard({
             size="sm"
             variant={selected ? 'default' : 'outline'}
             aria-pressed={selected}
+            disabled={disabled}
             onClick={onSelect}
             className="min-w-[4.75rem] justify-center rounded-full"
           >
-            {selected ? (
+            {pending ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin" />
+                Selecting…
+              </>
+            ) : selected ? (
               <>
                 <Check className="size-3.5" />
                 Selected
@@ -65,6 +93,16 @@ function HotelCard({
       </div>
 
       <div className="flex flex-col gap-2 px-1">
+        {showFit ? (
+          <span
+            className={`w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              FIT_CLASS[fit]
+            }`}
+          >
+            {HOTEL_FIT_LABEL[fit]}
+          </span>
+        ) : null}
+
         {hotel.rating !== null || hotel.hotel_class !== null ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
             {hotel.rating !== null ? (
@@ -142,65 +180,88 @@ function HotelCard({
 
 export default function HotelsSection({
   options,
-  selectedIndex,
-  recommendedIndex,
+  categories,
+  selectedHotelKey,
+  recommendedHotelKey,
   remainingBudget,
   currency,
   onSelect,
+  pendingHotelKey,
+  error,
 }: {
   options: HotelOption[]
-  selectedIndex: number
-  recommendedIndex: number
+  /** Backend grouping; falls back to a flat list when absent/empty. */
+  categories?: Record<HotelCategory, HotelOption[]>
+  selectedHotelKey: string | null
+  recommendedHotelKey: string | null
   /** Budget remaining after the selected flight, or null when unknown. */
   remainingBudget: number | null
   /** Plan currency; used to avoid comparing prices in other currencies. */
   currency: string
-  onSelect: (index: number) => void
+  onSelect: (hotel: HotelOption) => void
+  /** Identity of the hotel whose selection is in flight, or null. */
+  pendingHotelKey: string | null
+  /** Selection error message to surface, or null. */
+  error: string | null
 }) {
   if (options.length === 0) return null
 
-  const indexByHotel = new Map(options.map((hotel, index) => [hotel, index]))
-  const renderCard = (hotel: HotelOption) => {
-    const index = indexByHotel.get(hotel) ?? -1
-    return (
-      <HotelCard
-        key={`${hotel.name}-${index}`}
-        hotel={hotel}
-        selected={index === selectedIndex}
-        recommended={index === recommendedIndex}
-        onSelect={() => onSelect(index)}
-      />
-    )
-  }
+  const showFit = remainingBudget !== null && remainingBudget > 0
 
-  const { grouped, tiers } = groupHotelsByBudget(
-    options,
-    remainingBudget,
-    currency,
+  const renderCard = (hotel: HotelOption) => (
+    <HotelCard
+      key={hotelKey(hotel)}
+      hotel={hotel}
+      selected={hotelKey(hotel) === selectedHotelKey}
+      recommended={hotelKey(hotel) === recommendedHotelKey}
+      fit={hotelBudgetFit(hotel, remainingBudget, currency)}
+      showFit={showFit}
+      pending={pendingHotelKey === hotelKey(hotel)}
+      disabled={pendingHotelKey !== null}
+      onSelect={() => onSelect(hotel)}
+    />
   )
+
+  // Prefer the backend's categories; fall back to a flat list when a saved plan
+  // predates `hotel_categories` or none are populated.
+  const groupedSections = categories
+    ? HOTEL_CATEGORY_ORDER.map((category) => ({
+        category,
+        hotels: categories[category] ?? [],
+      })).filter((section) => section.hotels.length > 0)
+    : []
 
   return (
     <SectionCard icon={Hotel} title="Hotels">
-      {grouped ? (
+      {error ? (
+        <p className="text-sm font-medium text-destructive" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {groupedSections.length > 0 ? (
         <div className="flex flex-col gap-6">
-          {tiers.map((tier) => (
-            <section key={tier.id} className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  {tier.title}
-                </h3>
-                <span className="text-xs text-muted-foreground">
-                  {tier.hotels.length}
-                </span>
-                <p className="w-full text-xs text-muted-foreground">
-                  {tier.hint}
-                </p>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {tier.hotels.map(renderCard)}
-              </div>
-            </section>
-          ))}
+          {groupedSections.map(({ category, hotels }) => {
+            const meta = HOTEL_CATEGORY_META[category]
+            return (
+              <section key={category} className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {meta.title}
+                  </h3>
+                  <span className="text-xs text-muted-foreground">
+                    {hotels.length}
+                  </span>
+                  <p className="w-full text-xs text-muted-foreground">
+                    {meta.hint}
+                  </p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {hotels.map(renderCard)}
+                </div>
+              </section>
+            )
+          })}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">

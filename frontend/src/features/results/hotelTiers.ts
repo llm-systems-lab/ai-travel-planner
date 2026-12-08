@@ -1,87 +1,69 @@
-import type { HotelOption } from '../../types/api'
+import type { HotelCategory, HotelOption } from '../../types/api'
 
 import { OVER_BUDGET_MULTIPLIER } from './budget'
 
-export type HotelTierId = 'within' | 'near' | 'premium' | 'other'
-
-export interface HotelTier {
-  id: HotelTierId
-  title: string
-  hint: string
-  hotels: HotelOption[]
+/**
+ * Stable identity for a hotel: its backend `id`, or a name+dates fallback for
+ * plans saved before the backend exposed ids.
+ */
+export function hotelKey(hotel: HotelOption): string {
+  return (
+    hotel.id || `${hotel.name}|${hotel.check_in_date}|${hotel.check_out_date}`
+  )
 }
 
-const TIER_ORDER: HotelTierId[] = ['within', 'near', 'premium', 'other']
+/** How a hotel's total price compares with the remaining budget. */
+export type HotelBudgetFit = 'within' | 'near' | 'over' | 'unknown'
 
-const TIER_TITLES: Record<HotelTierId, string> = {
+export const HOTEL_FIT_LABEL: Record<HotelBudgetFit, string> = {
   within: 'Within budget',
-  near: 'Up to 30% over budget',
-  premium: 'Premium',
-  other: 'Other options',
-}
-
-const TIER_HINTS: Record<HotelTierId, string> = {
-  within: 'Fits the budget remaining after your selected flight.',
-  near: 'Up to 30% above the budget remaining after your selected flight.',
-  premium: 'More than 30% above the budget remaining after your selected flight.',
-  other: 'Price or currency cannot be compared with your budget.',
-}
-
-export interface HotelTiers {
-  /** True when hotels could be classified against a comparable budget. */
-  grouped: boolean
-  /** Only non-empty tiers, in category order. Empty when `grouped` is false. */
-  tiers: HotelTier[]
+  near: 'Near budget',
+  over: 'Over budget',
+  unknown: 'Budget n/a',
 }
 
 /**
- * Group hotels into budget tiers relative to the remaining budget (the trip
- * budget minus the selected flight). Tiers follow the backend's rules:
- * within budget, up to 30% over, and premium (more than 30% over).
+ * Classify a hotel against the budget remaining after the selected flight.
  *
- * Only hotels whose total price is known and in `currency` are classified, so
- * amounts in different currencies are never compared. Hotels that cannot be
- * compared are kept in an "Other options" tier rather than hidden, so they can
- * still be selected. Empty tiers are omitted.
- *
- * When no positive budget is available the hotels are not grouped.
+ * Only hotels priced in `currency` are classified; a missing price or a
+ * different currency yields `unknown` rather than a misleading comparison (no
+ * conversion is done). Returns `unknown` when no positive budget is available.
  */
-export function groupHotelsByBudget(
-  hotels: HotelOption[],
+export function hotelBudgetFit(
+  hotel: HotelOption,
   budget: number | null,
   currency: string,
-): HotelTiers {
-  if (budget === null || !Number.isFinite(budget) || budget <= 0) {
-    return { grouped: false, tiers: [] }
-  }
+): HotelBudgetFit {
+  if (budget === null || !Number.isFinite(budget) || budget <= 0) return 'unknown'
+  if (hotel.price_total === null || hotel.currency !== currency) return 'unknown'
+  const price = Number(hotel.price_total)
+  if (!Number.isFinite(price)) return 'unknown'
+  if (price <= budget) return 'within'
+  if (price <= budget * OVER_BUDGET_MULTIPLIER) return 'near'
+  return 'over'
+}
 
-  const nearLimit = budget * OVER_BUDGET_MULTIPLIER
-  const buckets: Record<HotelTierId, HotelOption[]> = {
-    within: [],
-    near: [],
-    premium: [],
-    other: [],
-  }
+/** Display order of the backend's hotel categories. */
+export const HOTEL_CATEGORY_ORDER: HotelCategory[] = [
+  'Budget',
+  'Comfort',
+  'Premium',
+]
 
-  for (const hotel of hotels) {
-    const price = hotel.price_total === null ? null : Number(hotel.price_total)
-    if (price === null || !Number.isFinite(price) || hotel.currency !== currency) {
-      buckets.other.push(hotel)
-    } else if (price <= budget) {
-      buckets.within.push(hotel)
-    } else if (price <= nearLimit) {
-      buckets.near.push(hotel)
-    } else {
-      buckets.premium.push(hotel)
-    }
-  }
-
-  const tiers = TIER_ORDER.filter((id) => buckets[id].length > 0).map((id) => ({
-    id,
-    title: TIER_TITLES[id],
-    hint: TIER_HINTS[id],
-    hotels: buckets[id],
-  }))
-
-  return { grouped: true, tiers }
+export const HOTEL_CATEGORY_META: Record<
+  HotelCategory,
+  { title: string; hint: string }
+> = {
+  Budget: {
+    title: 'Budget',
+    hint: 'Lower-cost stays that make the most of your budget.',
+  },
+  Comfort: {
+    title: 'Comfort',
+    hint: 'Mid-range stays balancing price and quality.',
+  },
+  Premium: {
+    title: 'Premium',
+    hint: 'Top-quality stays that may exceed your remaining budget.',
+  },
 }

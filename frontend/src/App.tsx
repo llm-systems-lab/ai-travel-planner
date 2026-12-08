@@ -363,7 +363,13 @@ function ResultsPage() {
     return <NoResultsState onPlanAnother={() => navigate("/")} />;
   }
 
-  return <TripResults plan={plan} onPlanAnother={() => navigate("/")} />;
+  return (
+    <TripResults
+      plan={plan}
+      tripId={tripId}
+      onPlanAnother={() => navigate("/")}
+    />
+  );
 }
 
 function App() {

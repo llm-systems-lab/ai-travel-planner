@@ -4,6 +4,8 @@
 
 export type TravelPace = 'relaxed' | 'moderate' | 'packed'
 export type MealPeriod = 'breakfast' | 'lunch' | 'dinner'
+/** Backend hotel presentation categories (`TravelPlan.hotel_categories`). */
+export type HotelCategory = 'Budget' | 'Comfort' | 'Premium'
 
 /**
  * Request/response for `POST /api/v1/auth/access`, which exchanges the shared
@@ -92,6 +94,8 @@ export interface HotelOption {
   booking_url: string | null
   latitude: number | null
   longitude: number | null
+  /** Stable, content-derived id; used to re-select this hotel in a saved trip. */
+  id: string
 }
 
 export interface Place {
@@ -195,6 +199,12 @@ export interface TravelPlan {
   request: TravelRequest
   flight_options: FlightOption[]
   hotel_options: HotelOption[]
+  /**
+   * Backend grouping of the same `hotel_options` into presentation categories
+   * (all three keys present). Absent on plans saved before the backend exposed
+   * it, so consumers must tolerate `undefined`.
+   */
+  hotel_categories?: Record<HotelCategory, HotelOption[]>
   weather: WeatherForecast | null
   places: Place[]
   itinerary: ItineraryDay[]

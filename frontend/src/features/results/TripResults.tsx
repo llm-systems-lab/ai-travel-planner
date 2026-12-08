@@ -1,3 +1,7 @@
+import { useState } from 'react'
+
+import { ApiError } from '../../api/client'
+import { selectTripHotel } from '../../api/trips'
 import type { FlightOption, HotelOption, TravelPlan } from '../../types/api'
 import { useTrip } from '../../state/tripStore'
 
@@ -12,21 +16,30 @@ import TripOverview from './TripOverview'
 import WeatherSummary from './WeatherSummary'
 import { remainingHotelBudget } from './budget'
 import { indexOfByKey } from './format'
+import { hotelKey } from './hotelTiers'
 
 const flightKey = (flight: FlightOption) =>
   `${flight.airline}|${flight.flight_number ?? ''}|${flight.departure_at}|${flight.arrival_at}|${flight.price}`
 
-const hotelKey = (hotel: HotelOption) =>
-  `${hotel.name}|${hotel.check_in_date}|${hotel.check_out_date}`
-
 export default function TripResults({
   plan,
+  tripId,
   onPlanAnother,
 }: {
   plan: TravelPlan
+  /** Saved-trip id for hotel re-selection; null for an unsaved fresh plan. */
+  tripId: string | null
   onPlanAnother: () => void
 }) {
-  const { flightIndex, hotelIndex, setFlightIndex, setHotelIndex } = useTrip()
+  const {
+    flightIndex,
+    hotelIndex,
+    setFlightIndex,
+    setHotelIndex,
+    updatePlan,
+  } = useTrip()
+  const [pendingHotelKey, setPendingHotelKey] = useState<string | null>(null)
+  const [selectError, setSelectError] = useState<string | null>(null)
 
   const recommendedFlightIndex = indexOfByKey(
     plan.flight_options,
@@ -53,6 +66,33 @@ export default function TripResults({
     plan.request.total_budget,
     plan.currency,
   )
+
+  // On a saved trip the selection is persisted by the backend; otherwise fall
+  // back to the in-memory index selection (the plan is not regenerated).
+  const handleSelectHotel = async (hotel: HotelOption) => {
+    if (!tripId) {
+      const index = plan.hotel_options.findIndex(
+        (option) => hotelKey(option) === hotelKey(hotel),
+      )
+      if (index >= 0) setHotelIndex(index)
+      return
+    }
+
+    setSelectError(null)
+    setPendingHotelKey(hotelKey(hotel))
+    try {
+      const record = await selectTripHotel(tripId, hotel.id)
+      updatePlan(record.plan)
+    } catch (err) {
+      setSelectError(
+        err instanceof ApiError && err.message
+          ? err.message
+          : "We couldn't update your hotel selection. Please try again.",
+      )
+    } finally {
+      setPendingHotelKey(null)
+    }
+  }
 
   // Show weather only for dates inside the requested trip period.
   const tripWeatherDays = plan.weather
@@ -104,11 +144,16 @@ export default function TripResults({
             ) : (
               <HotelsSection
                 options={plan.hotel_options}
-                selectedIndex={selectedHotelIndex}
-                recommendedIndex={recommendedHotelIndex}
+                categories={plan.hotel_categories}
+                selectedHotelKey={selectedHotel ? hotelKey(selectedHotel) : null}
+                recommendedHotelKey={
+                  plan.selected_hotel ? hotelKey(plan.selected_hotel) : null
+                }
                 remainingBudget={remainingBudget}
                 currency={plan.currency}
-                onSelect={setHotelIndex}
+                onSelect={(hotel) => void handleSelectHotel(hotel)}
+                pendingHotelKey={pendingHotelKey}
+                error={selectError}
               />
             )}
           </>

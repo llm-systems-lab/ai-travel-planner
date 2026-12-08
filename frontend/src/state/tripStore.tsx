@@ -27,6 +27,12 @@ interface TripSession {
 
 interface TripContextValue extends TripSession {
   setPlan: (plan: TravelPlan) => void
+  /**
+   * Replace the plan after a saved-trip hotel re-selection without resetting the
+   * flight selection. `hotelIndex` is cleared so the server-selected hotel (now
+   * the plan's `selected_hotel`) shows as selected.
+   */
+  updatePlan: (plan: TravelPlan) => void
   setFlightIndex: (index: number) => void
   setHotelIndex: (index: number) => void
   setFormValues: (values: TripFormValues) => void
@@ -111,6 +117,12 @@ export function TripProvider({ children }: { children: ReactNode }) {
     }))
   }, [])
 
+  const updatePlan = useCallback((plan: TravelPlan) => {
+    // Keep the flight selection; clear the hotel override so the plan's own
+    // `selected_hotel` (updated by the backend) becomes the shown selection.
+    setSession((current) => ({ ...current, plan, hotelIndex: null }))
+  }, [])
+
   const setFlightIndex = useCallback((flightIndex: number) => {
     setSession((current) => ({ ...current, flightIndex }))
   }, [])
@@ -124,8 +136,15 @@ export function TripProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<TripContextValue>(
-    () => ({ ...session, setPlan, setFlightIndex, setHotelIndex, setFormValues }),
-    [session, setPlan, setFlightIndex, setHotelIndex, setFormValues],
+    () => ({
+      ...session,
+      setPlan,
+      updatePlan,
+      setFlightIndex,
+      setHotelIndex,
+      setFormValues,
+    }),
+    [session, setPlan, updatePlan, setFlightIndex, setHotelIndex, setFormValues],
   )
 
   return <TripContext.Provider value={value}>{children}</TripContext.Provider>

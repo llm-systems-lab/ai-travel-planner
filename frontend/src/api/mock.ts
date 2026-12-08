@@ -7,6 +7,7 @@ import type {
   PlaceDetails,
   TravelPlan,
   TravelRequest,
+  TripRecord,
   WeatherForecast,
 } from '../types/api'
 import type { StreamTripOptions, TripProgressEvent } from './stream'
@@ -242,6 +243,7 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
     booking_url: 'https://example.com/hotels/mock',
     latitude: 41.9028,
     longitude: 12.4964,
+    id: 'mock-hotel-aurora',
   }
   const budgetHotel: HotelOption = {
     ...hotel,
@@ -250,6 +252,17 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
     hotel_class: 3,
     price_total: '310.00',
     price_per_night: (310 / nights).toFixed(2),
+    id: 'mock-hotel-bellavista',
+  }
+  const premiumHotel: HotelOption = {
+    ...hotel,
+    name: 'Hotel Splendido',
+    rating: 4.9,
+    review_count: 2400,
+    hotel_class: 5,
+    price_total: '720.00',
+    price_per_night: (720 / nights).toFixed(2),
+    id: 'mock-hotel-splendido',
   }
 
   const places: Place[] = [
@@ -360,7 +373,7 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
     }
   })
 
-  const hotelOptions = [hotel, budgetHotel]
+  const hotelOptions = [hotel, budgetHotel, premiumHotel]
   const estimatedTotal = (
     Number(flight.price) + Number(hotel.price_total ?? 0)
   ).toFixed(2)
@@ -369,6 +382,11 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
     request,
     flight_options: [flight, cheaperFlight, oneStopFlight, premiumFlight],
     hotel_options: hotelOptions,
+    hotel_categories: {
+      Budget: [budgetHotel],
+      Comfort: [hotel],
+      Premium: [premiumHotel],
+    },
     weather,
     places,
     itinerary,
@@ -380,6 +398,51 @@ function buildMockPlan(request: TravelRequest): TravelPlan {
       'Mock mode: this plan was generated locally and no live providers were called.',
     ],
   }
+}
+
+let mockLastPlan: TravelPlan | null = null
+
+function mockTripRecord(plan: TravelPlan): TripRecord {
+  const request = plan.request
+  return {
+    id: 'mock-trip',
+    origin: request.origin,
+    destination: request.destination,
+    departure_date: request.departure_date,
+    return_date: request.return_date,
+    created_at: new Date().toISOString(),
+    adults: request.adults,
+    children_ages: request.children_ages ?? [],
+    estimated_total_cost: plan.estimated_total_cost,
+    currency: plan.currency,
+    destination_latitude: plan.places[0]?.latitude ?? null,
+    destination_longitude: plan.places[0]?.longitude ?? null,
+    plan,
+  }
+}
+
+/** Re-select a hotel on the last generated mock plan (mirrors the backend). */
+function reselectMockHotel(hotelId: string): TripRecord {
+  const plan = mockLastPlan
+  if (!plan) throw new Error('No mock trip has been generated yet.')
+  const selected = plan.hotel_options.find((hotel) => hotel.id === hotelId)
+  if (!selected) throw new Error('Hotel not found in this trip.')
+  const hotel_options = [
+    selected,
+    ...plan.hotel_options.filter((hotel) => hotel.id !== selected.id),
+  ]
+  const estimated_total_cost =
+    plan.selected_flight && selected.price_total !== null
+      ? (
+          Number(plan.selected_flight.price) + Number(selected.price_total)
+        ).toFixed(2)
+      : plan.estimated_total_cost
+  return mockTripRecord({
+    ...plan,
+    hotel_options,
+    selected_hotel: selected,
+    estimated_total_cost,
+  })
 }
 
 /** Replace `apiRequest` in mock mode; only the supported paths resolve. */
@@ -394,9 +457,15 @@ export async function mockApiRequest<T>(
   if (url.pathname === '/api/v1/trips') {
     // Creation returns a local plan; the history list is empty in mock mode.
     if (options.method === 'POST') {
-      return buildMockPlan(options.body as TravelRequest) as T
+      const plan = buildMockPlan(options.body as TravelRequest)
+      mockLastPlan = plan
+      return plan as T
     }
     return [] as unknown as T
+  }
+  if (/^\/api\/v1\/trips\/[^/]+\/hotel$/.test(url.pathname)) {
+    const body = (options.body ?? {}) as { hotel_id?: string }
+    return reselectMockHotel(String(body.hotel_id)) as T
   }
   if (url.pathname === '/api/v1/places/cities') {
     const text = url.searchParams.get('text') ?? ''
