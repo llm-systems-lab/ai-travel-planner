@@ -11,7 +11,6 @@ import html
 import json
 import logging
 import math
-import os
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -27,6 +26,7 @@ from travel_agent.agents.destination import (
 from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_agent
 from travel_agent.agents.selection import SelectionChoice, create_selection_agent
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
+from travel_agent.config import get_settings
 from travel_agent.flights import STATUS_NOT_CALLED as FLIGHTS_NOT_CALLED
 from travel_agent.flights import extract_flights
 from travel_agent.hotels import (
@@ -48,6 +48,7 @@ from travel_agent.itinerary import (
     validate_itinerary,
 )
 from travel_agent.mcp_client import MCPClient
+from travel_agent.mcp_servers.env import server_env
 from travel_agent.paths import project_root
 from travel_agent.places import (
     STATUS_VALID,
@@ -68,6 +69,7 @@ from travel_agent.schemas import (
     TravelPlan,
     TravelRequest,
     WeatherForecast,
+    is_valid_telegram_chat_id,
 )
 from travel_agent.selection import (
     TransportCandidate,
@@ -105,9 +107,10 @@ _RETRY_DELAY_PATTERN = re.compile(
 
 
 def _transport_prompt(request: TravelRequest) -> str:
+    request_json = request.model_dump_json(indent=2, exclude={"telegram_chat_id"})
     return (
         "Research transport for this trip.\n\n"
-        f"Travel request:\n{request.model_dump_json(indent=2)}\n\n"
+        f"Travel request:\n{request_json}\n\n"
         "First geocode the origin and destination cities and find the "
         "international airports near each (using the discovered IATA codes), "
         "then find flight options for the exact origin, destination and dates, "
@@ -148,9 +151,10 @@ def _destination_prompt(request: TravelRequest) -> str:
         else "Include "
     )
     target = target_place_count(len(_trip_dates(request)))
+    request_json = request.model_dump_json(indent=2, exclude={"telegram_chat_id"})
     return (
         "Research the destination for this trip.\n\n"
-        f"Travel request:\n{request.model_dump_json(indent=2)}\n\n"
+        f"Travel request:\n{request_json}\n\n"
         f"The traveller's interests are: {interests}. Seek a balanced selection "
         "that reflects them: include relevant historical and architectural "
         "landmarks, not only museums. Avoid returning many near-duplicate "
@@ -1280,6 +1284,7 @@ async def _invoke_itinerary_agent(agent: Any, prompt: str) -> Any:
 
 
 def _geography_server_params() -> StdioServerParameters:
+    settings = get_settings()
     return StdioServerParameters(
         command="uv",
         args=[
@@ -1291,7 +1296,12 @@ def _geography_server_params() -> StdioServerParameters:
             "-m",
             "travel_agent.mcp_servers.travel_geography.server",
         ],
-        env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+        env=server_env(
+            {
+                "PYTHONPATH": str(PROJECT_ROOT / "src"),
+                "OPENROUTESERVICE_API_KEY": settings.openrouteservice_api_key,
+            }
+        ),
     )
 
 
@@ -2495,6 +2505,7 @@ def _format_plan(plan: TravelPlan) -> str:
 
 
 def _notification_server_params() -> StdioServerParameters:
+    settings = get_settings()
     return StdioServerParameters(
         command="uv",
         args=[
@@ -2506,7 +2517,12 @@ def _notification_server_params() -> StdioServerParameters:
             "-m",
             NOTIFICATION_SERVER_MODULE,
         ],
-        env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+        env=server_env(
+            {
+                "PYTHONPATH": str(PROJECT_ROOT / "src"),
+                "TELEGRAM_BOT_TOKEN": settings.telegram_bot_token,
+            }
+        ),
     )
 
 
@@ -2535,6 +2551,19 @@ async def notify_user(state: TravelState) -> dict[str, Any]:
         # No recipient was supplied for this request: skip delivery entirely and
         # never fall back to the server-side configured chat ID.
         return {"status": "completed"}
+    if not is_valid_telegram_chat_id(chat_id):
+        # Defense in depth: the field is validated on the request, but a
+        # malformed id must never be used as a notification target.
+        return {
+            "status": "completed",
+            "errors": [
+                "Telegram notification was skipped: the supplied chat id is invalid."
+            ],
+            "notes": [
+                "The travel plan was produced but not delivered: the Telegram "
+                "chat id is not valid."
+            ],
+        }
 
     try:
         await send_plan_notification(_format_plan(plan), chat_id)

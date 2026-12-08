@@ -7,7 +7,6 @@ The agent reuses the existing Travel Search MCP Server (``search_flights`` and
 """
 
 import logging
-import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -21,6 +20,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from travel_agent.config import Settings, get_settings
+from travel_agent.mcp_servers.env import server_env
 from travel_agent.paths import project_root
 from travel_agent.schemas import FlightOption, HotelOption
 
@@ -126,11 +126,12 @@ def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerative
     )
 
 
-def _server_config(module: str) -> dict[str, Any]:
+def _server_config(module: str, required_env: dict[str, str | None]) -> dict[str, Any]:
     """Build a stdio MCP server config for a ``travel_agent`` server module.
 
     Servers run from the project root via ``uv run --project`` and the src
-    layout is added to ``PYTHONPATH`` so they can import ``travel_agent``.
+    layout is added to ``PYTHONPATH`` so they can import ``travel_agent``. Only
+    the environment variables the server needs are passed through.
     """
     return {
         "command": "uv",
@@ -143,19 +144,22 @@ def _server_config(module: str) -> dict[str, Any]:
             "-m",
             module,
         ],
-        "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+        "env": server_env({"PYTHONPATH": str(PROJECT_ROOT / "src"), **required_env}),
     }
 
 
 def build_mcp_config() -> dict[str, Any]:
     """MCPAdapter configuration for the Travel Search and Travel Discovery servers."""
+    settings = get_settings()
     return {
         "mcpServers": {
             "travel-search": _server_config(
-                "travel_agent.mcp_servers.travel_search.server"
+                "travel_agent.mcp_servers.travel_search.server",
+                {"SERPAPI_API_KEY": settings.serpapi_api_key},
             ),
             "travel-discovery": _server_config(
-                "travel_agent.mcp_servers.travel_discovery.server"
+                "travel_agent.mcp_servers.travel_discovery.server",
+                {"GEOAPIFY_API_KEY": settings.geoapify_api_key},
             ),
         }
     }

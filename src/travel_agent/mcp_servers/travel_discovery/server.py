@@ -19,8 +19,16 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from travel_agent.integrations.geoapify import (
     AIRPORT_CATEGORY,
+    MAX_PLACES_LIMIT,
+    MIN_PLACES_LIMIT,
     GeoapifyClient,
     GeoapifyError,
+)
+from travel_agent.schemas import (
+    MAX_LATITUDE,
+    MAX_LONGITUDE,
+    MIN_LATITUDE,
+    MIN_LONGITUDE,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +53,27 @@ AIRPORT_SEARCH_RADIUS_METERS = 50_000
 MAX_AIRPORT_CODES = 10
 _EARTH_RADIUS_KM = 6371.0
 
+# A caller-supplied place-search radius is bounded so a runaway value cannot be
+# sent to Geoapify; the default is well inside this range.
+MIN_PLACE_SEARCH_RADIUS_METERS = 1
+MAX_PLACE_SEARCH_RADIUS_METERS = 50_000
+
 _IATA_PATTERN = re.compile(r"^[A-Z]{3}$")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _require_range(name: str, value: Any, low: int | float, high: int | float) -> None:
+    """Reject an out-of-range MCP tool argument before any HTTP call."""
+    if not _is_number(value) or not (float(low) <= float(value) <= float(high)):
+        raise ValueError(f"{name} must be between {low} and {high}")
+
+
+def _validate_coordinates(latitude: Any, longitude: Any) -> None:
+    _require_range("latitude", latitude, MIN_LATITUDE, MAX_LATITUDE)
+    _require_range("longitude", longitude, MIN_LONGITUDE, MAX_LONGITUDE)
 
 
 @asynccontextmanager
@@ -157,6 +185,14 @@ async def search_places(
     Geoapify Places response (name, categories, coordinates and place id per
     feature).
     """
+    _validate_coordinates(latitude, longitude)
+    _require_range(
+        "radius",
+        radius,
+        MIN_PLACE_SEARCH_RADIUS_METERS,
+        MAX_PLACE_SEARCH_RADIUS_METERS,
+    )
+    _require_range("limit", limit, MIN_PLACES_LIMIT, MAX_PLACES_LIMIT)
     client = _client(ctx)
     try:
         response = await client.search_places(
@@ -307,6 +343,7 @@ async def search_airports(
     ``address``, ``latitude``, ``longitude``) and the list of valid
     ``iata_codes`` discovered, in ranked order, without duplicates.
     """
+    _validate_coordinates(latitude, longitude)
     client = _client(ctx)
     label = city or f"({latitude}, {longitude})"
     try:

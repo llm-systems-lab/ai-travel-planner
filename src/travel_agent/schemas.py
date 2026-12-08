@@ -20,9 +20,25 @@ HotelCategory = Literal["Budget", "Comfort", "Premium"]
 CURRENCY_CODE_PATTERN = r"^[A-Z]{3}$"
 _CURRENCY_CODE_RE = re.compile(CURRENCY_CODE_PATTERN)
 CurrencyCode = Annotated[str, Field(pattern=CURRENCY_CODE_PATTERN)]
-Latitude = Annotated[float, Field(ge=-90, le=90)]
-Longitude = Annotated[float, Field(ge=-180, le=180)]
+# Coordinate bounds shared by the domain models and the MCP servers.
+MIN_LATITUDE, MAX_LATITUDE = -90.0, 90.0
+MIN_LONGITUDE, MAX_LONGITUDE = -180.0, 180.0
+Latitude = Annotated[float, Field(ge=MIN_LATITUDE, le=MAX_LATITUDE)]
+Longitude = Annotated[float, Field(ge=MIN_LONGITUDE, le=MAX_LONGITUDE)]
 Rating = Annotated[float, Field(ge=0, le=5)]
+
+# User-supplied text limits: generous for normal requests but bounded so a single
+# field cannot inflate every LLM prompt or the stored plan.
+MAX_LOCATION_LENGTH = 100
+MAX_ADDITIONAL_NOTES_LENGTH = 2000
+MAX_PREFERENCE_ITEMS = 20
+MAX_PREFERENCE_ITEM_LENGTH = 60
+MAX_TELEGRAM_CHAT_ID_LENGTH = 64
+
+# A Telegram chat id is a numeric id (optionally negative for groups/channels)
+# or an ``@username``; anything else is rejected before it can be a target.
+TELEGRAM_CHAT_ID_PATTERN = r"^(?:-?[0-9]{1,20}|@[A-Za-z0-9_]{4,32})$"
+_TELEGRAM_CHAT_ID_RE = re.compile(TELEGRAM_CHAT_ID_PATTERN)
 
 MAX_TRIP_DAYS = 90
 
@@ -37,6 +53,13 @@ def normalize_currency_code(value: object) -> str | None:
         return None
     code = value.strip().upper()
     return code if _CURRENCY_CODE_RE.fullmatch(code) else None
+
+
+def is_valid_telegram_chat_id(value: object) -> bool:
+    """Return whether ``value`` is a well-formed Telegram chat id or @username."""
+    if not isinstance(value, str):
+        return False
+    return _TELEGRAM_CHAT_ID_RE.fullmatch(value.strip()) is not None
 
 
 class TravelRequest(BaseModel):
@@ -56,12 +79,18 @@ class TravelRequest(BaseModel):
     children_ages: list[int] = Field(default_factory=list)
     total_budget: float | None = Field(default=None, gt=0)
     currency: str = Field(default="EUR", pattern=CURRENCY_CODE_PATTERN)
-    interests: list[str] = Field(default_factory=list)
+    interests: list[str] = Field(default_factory=list, max_length=MAX_PREFERENCE_ITEMS)
     travel_pace: TravelPace = "moderate"
-    hotel_preferences: list[str] = Field(default_factory=list)
+    hotel_preferences: list[str] = Field(
+        default_factory=list, max_length=MAX_PREFERENCE_ITEMS
+    )
     transport_preferences: list[str] = Field(default_factory=list)
-    additional_notes: str | None = None
-    telegram_chat_id: str | None = None
+    additional_notes: str | None = Field(
+        default=None, max_length=MAX_ADDITIONAL_NOTES_LENGTH
+    )
+    telegram_chat_id: str | None = Field(
+        default=None, max_length=MAX_TELEGRAM_CHAT_ID_LENGTH
+    )
 
     @field_validator("origin", "destination")
     @classmethod
@@ -69,6 +98,8 @@ class TravelRequest(BaseModel):
         stripped = value.strip()
         if not stripped:
             raise ValueError("must not be empty or whitespace-only")
+        if len(stripped) > MAX_LOCATION_LENGTH:
+            raise ValueError(f"must be at most {MAX_LOCATION_LENGTH} characters")
         return stripped
 
     @field_validator("telegram_chat_id")
@@ -77,7 +108,11 @@ class TravelRequest(BaseModel):
         if value is None:
             return None
         stripped = value.strip()
-        return stripped or None
+        if not stripped:
+            return None
+        if not is_valid_telegram_chat_id(stripped):
+            raise ValueError("must be a numeric chat id or an @username")
+        return stripped
 
     @field_validator("children_ages")
     @classmethod
@@ -93,6 +128,11 @@ class TravelRequest(BaseModel):
         for item in value:
             if not item.strip():
                 raise ValueError("list items must not be empty")
+            if len(item) > MAX_PREFERENCE_ITEM_LENGTH:
+                raise ValueError(
+                    f"list items must be at most {MAX_PREFERENCE_ITEM_LENGTH} "
+                    "characters"
+                )
         return value
 
     @model_validator(mode="after")

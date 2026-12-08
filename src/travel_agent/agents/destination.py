@@ -6,7 +6,6 @@ through the installed LangChain MCP adapter (:class:`langchain.mcp.MCPAdapter`,
 built on FastMCP).
 """
 
-import os
 from typing import Any
 
 from langchain.agents import create_agent
@@ -23,6 +22,7 @@ from travel_agent.integrations.geoapify import (
     SIGHTSEEING_CATEGORIES,
     SUPPORTED_CATEGORIES,
 )
+from travel_agent.mcp_servers.env import server_env
 from travel_agent.paths import project_root
 from travel_agent.schemas import Place, WeatherForecast
 
@@ -119,11 +119,14 @@ def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerative
     )
 
 
-def _server_config(server_name: str, module: str) -> dict[str, Any]:
+def _server_config(
+    server_name: str, module: str, required_env: dict[str, str | None]
+) -> dict[str, Any]:
     """Build a single-server MCPAdapter config (same shape as the transport agent).
 
     The server runs from the project root via ``uv run --project`` and the src
-    layout is added to ``PYTHONPATH`` so it can import ``travel_agent``.
+    layout is added to ``PYTHONPATH`` so it can import ``travel_agent``. Only the
+    environment variables the server needs are passed through.
     """
     return {
         "mcpServers": {
@@ -138,7 +141,9 @@ def _server_config(server_name: str, module: str) -> dict[str, Any]:
                     "-m",
                     module,
                 ],
-                "env": {**os.environ, "PYTHONPATH": str(PROJECT_ROOT / "src")},
+                "env": server_env(
+                    {"PYTHONPATH": str(PROJECT_ROOT / "src"), **required_env}
+                ),
             }
         }
     }
@@ -146,15 +151,23 @@ def _server_config(server_name: str, module: str) -> dict[str, Any]:
 
 def build_discovery_mcp_config() -> dict[str, Any]:
     """MCPAdapter config for the Travel Discovery server."""
+    settings = get_settings()
     return _server_config(
-        TRAVEL_DISCOVERY_SERVER, "travel_agent.mcp_servers.travel_discovery.server"
+        TRAVEL_DISCOVERY_SERVER,
+        "travel_agent.mcp_servers.travel_discovery.server",
+        {"GEOAPIFY_API_KEY": settings.geoapify_api_key},
     )
 
 
 def build_conditions_mcp_config() -> dict[str, Any]:
-    """MCPAdapter config for the Travel Conditions server."""
+    """MCPAdapter config for the Travel Conditions server.
+
+    Open-Meteo needs no API key, so no secret is passed to this server.
+    """
     return _server_config(
-        TRAVEL_CONDITIONS_SERVER, "travel_agent.mcp_servers.travel_conditions.server"
+        TRAVEL_CONDITIONS_SERVER,
+        "travel_agent.mcp_servers.travel_conditions.server",
+        {},
     )
 
 
