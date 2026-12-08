@@ -9,7 +9,7 @@ from travel_agent.tracing import RUN_TYPE_ENV, run_config
 async def main() -> None:
     os.environ[RUN_TYPE_ENV] = "smoke"
     try:
-        agent = await create_destination_agent()
+        agent, adapters = await create_destination_agent()
     except Exception as exc:
         print("\n--- Agent creation failed ---")
         print(f"Exception type: {type(exc).__name__}")
@@ -53,6 +53,9 @@ async def main() -> None:
         print(f"Exception: {exc}")
         traceback.print_exc()
         return
+    finally:
+        for adapter in adapters:
+            await adapter.client.close()
 
     print("\n--- Agent trace ---")
 

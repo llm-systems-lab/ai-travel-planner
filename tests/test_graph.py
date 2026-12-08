@@ -268,7 +268,12 @@ def install_agents(
                 await hook()
             if isinstance(outcome, Exception):
                 raise outcome
-            return FakeAgent(response, invoke_error=invoke_error, messages=messages)
+            agent = FakeAgent(response, invoke_error=invoke_error, messages=messages)
+            if name in ("transport", "destination"):
+                # These factories return (agent, adapters) for deterministic
+                # MCP cleanup by the node.
+                return agent, []
+            return agent
 
         return _factory
 

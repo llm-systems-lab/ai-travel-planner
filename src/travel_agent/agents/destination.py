@@ -185,13 +185,16 @@ def _select_expected_tools(tools: list[BaseTool]) -> list[BaseTool]:
     return [tool for tool in tools if tool.name in EXPECTED_TOOL_NAMES]
 
 
-async def create_destination_agent() -> Any:
+async def create_destination_agent() -> tuple[Any, list[MCPAdapter]]:
     """Create the Destination Agent with the Discovery and Conditions tools.
 
+    Returns the agent together with the adapters that own its MCP servers, so the
+    caller can close them deterministically after the run. ``MCPAdapter`` itself
+    has no ``close``; its underlying FastMCP client does (``adapter.client.close()``).
+
     Both MCP adapters are open for the duration of the factory; the agent is
-    built inside their contexts and returned after they exit. The tools keep
-    their MCP client and open a short-lived session per invocation, so the
-    agent stays callable afterwards.
+    built inside their contexts and returned after they exit, with the adapters
+    still referenced for the caller to close once the agent has been invoked.
     """
     model = build_gemini_model()
 
@@ -209,4 +212,4 @@ async def create_destination_agent() -> Any:
             response_format=DestinationResponse,
         )
 
-    return agent
+    return agent, [discovery, conditions]

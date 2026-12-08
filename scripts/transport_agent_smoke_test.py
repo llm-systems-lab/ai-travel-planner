@@ -19,7 +19,7 @@ async def main() -> None:
         currency="PLN",
     )
 
-    agent = await create_transport_agent()
+    agent, adapters = await create_transport_agent()
 
     prompt = f"""
     Research transport options for this trip.
@@ -41,9 +41,13 @@ async def main() -> None:
     print("Running Transport Agent...")
     print("Request: Warsaw → London, December 15-18, 2026")
 
-    result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": prompt}]}, run_config()
-    )
+    try:
+        result = await agent.ainvoke(
+            {"messages": [{"role": "user", "content": prompt}]}, run_config()
+        )
+    finally:
+        for adapter in adapters:
+            await adapter.client.close()
 
     print("\n--- Agent response ---")
 

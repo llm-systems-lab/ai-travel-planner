@@ -870,6 +870,39 @@ def initialize(state: TravelState) -> dict[str, Any]:
     return {"status": "searching"}
 
 
+def _split_agent_result(result: Any) -> tuple[Any, list[Any]]:
+    """Split a research-agent factory result into ``(agent, adapters)``.
+
+    The real factories return ``(agent, adapters)`` so the caller can close the
+    MCP adapters deterministically; a bare agent (as some tests provide) is
+    accepted with no adapters to close.
+    """
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[0], list(result[1])
+    return result, []
+
+
+async def _aclose_mcp_adapters(adapters: list[Any]) -> None:
+    """Close each adapter's FastMCP client so its MCP subprocesses are reaped now.
+
+    ``MCPAdapter`` exposes no ``close``; its underlying FastMCP client does
+    (``client.close()``), which force-disconnects the session and closes the
+    transport, terminating the child processes of every server the adapter owns.
+    Called from each research node's ``finally`` so cleanup also runs on
+    exceptions and asyncio cancellation. A failure closing one adapter is logged
+    and never allowed to skip the others or to override the node's outcome.
+    """
+    for adapter in adapters:
+        client = getattr(adapter, "client", None)
+        close = getattr(client, "close", None)
+        if not callable(close):
+            continue
+        try:
+            await close()
+        except Exception:  # cleanup must not change the node's result
+            logger.warning("Failed to close an MCP adapter client")
+
+
 async def transport_agent(state: TravelState) -> dict[str, Any]:
     """Run the Transport Agent and store flight and hotel options."""
     request = state.get("request")
@@ -878,8 +911,10 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
     if state.get("flight_options") or state.get("hotel_options"):
         return {}
 
+    adapters: list[Any] = []
     try:
-        agent = await create_transport_agent(request.currency)
+        created = await create_transport_agent(request.currency)
+        agent, adapters = _split_agent_result(created)
         result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": _transport_prompt(request)}]}
         )
@@ -888,6 +923,8 @@ async def transport_agent(state: TravelState) -> dict[str, Any]:
             "errors": [f"Transport Agent failed: {exc}"],
             "notes": ["Flight and hotel research failed; no transport data available."],
         }
+    finally:
+        await _aclose_mcp_adapters(adapters)
 
     response = result.get("structured_response")
     if not isinstance(response, TransportResponse):
@@ -942,8 +979,10 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
     if state.get("places") or state.get("weather") is not None:
         return {}
 
+    adapters: list[Any] = []
     try:
-        agent = await create_destination_agent()
+        created = await create_destination_agent()
+        agent, adapters = _split_agent_result(created)
         result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": _destination_prompt(request)}]}
         )
@@ -955,6 +994,8 @@ async def destination_agent(state: TravelState) -> dict[str, Any]:
                 "Weather forecast is not available yet for the selected travel dates.",
             ],
         }
+    finally:
+        await _aclose_mcp_adapters(adapters)
 
     response = result.get("structured_response")
     if not isinstance(response, DestinationResponse):

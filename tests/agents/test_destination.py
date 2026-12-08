@@ -157,7 +157,7 @@ async def test_create_destination_agent_wires_tools_and_prompt(
     monkeypatch.setattr(destination, "build_gemini_model", lambda: sentinel_model)
     monkeypatch.setattr(destination, "create_agent", fake_create_agent)
 
-    agent = await create_destination_agent()
+    agent, _adapters = await create_destination_agent()
 
     assert agent is sentinel_agent
     assert captured["model"] is sentinel_model
