@@ -111,7 +111,7 @@ def itinerary_response() -> ItineraryResponse:
 
 
 class RateLimitError(Exception):
-    """A stand-in for Gemini's 429 RESOURCE_EXHAUSTED error."""
+    """A stand-in for a provider 429 RESOURCE_EXHAUSTED error."""
 
     def __init__(self) -> None:
         super().__init__("429 RESOURCE_EXHAUSTED. Please retry in 0s.")

@@ -39,10 +39,7 @@ def _configured_secrets() -> tuple[str, ...]:
     except Exception:
         return ()
     values = (
-        settings.openai_api_key,
-        settings.anthropic_api_key,
-        settings.google_api_key,
-        settings.gemini_api_key,
+        settings.open_router_api_key,
         settings.serpapi_api_key,
         settings.geoapify_api_key,
         settings.openrouteservice_api_key,

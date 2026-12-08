@@ -1,4 +1,4 @@
-"""Shared prompt-safety guidance used by every Gemini agent.
+"""Shared prompt-safety guidance used by every LLM agent.
 
 The workflow embeds untrusted content in agent requests: traveller-provided free
 text (``additional_notes``, ``interests``, preferences) and text that originates

@@ -20,6 +20,7 @@ def test_server_env_drops_unrelated_variables(
     monkeypatch.setenv("DATABASE_URL", "postgres://secret")
     monkeypatch.setenv("APP_ACCESS_TOKEN_SECRET", "jwt-secret")
     monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret")
+    monkeypatch.setenv("OPEN_ROUTER_API_KEY", "openrouter-secret")
     monkeypatch.setenv("PATH", "/usr/local/bin")
 
     env = server_env({"SERPAPI_API_KEY": "serp-key", "PYTHONPATH": "/src"})
@@ -30,6 +31,7 @@ def test_server_env_drops_unrelated_variables(
     assert "DATABASE_URL" not in env
     assert "APP_ACCESS_TOKEN_SECRET" not in env
     assert "GEMINI_API_KEY" not in env
+    assert "OPEN_ROUTER_API_KEY" not in env
 
 
 def test_server_env_omits_unset_extras(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,7 +61,7 @@ def test_transport_mcp_config_isolates_server_env(
         serpapi_api_key="serp-key",
         geoapify_api_key="geo-key",
         database_url="postgres://secret",
-        gemini_api_key="gemini-secret",
+        open_router_api_key="openrouter-secret",
     )
     monkeypatch.setattr(transport, "get_settings", lambda: settings)
 
@@ -75,6 +77,7 @@ def test_transport_mcp_config_isolates_server_env(
         assert env["PYTHONPATH"].endswith("src")
         assert "DATABASE_URL" not in env
         assert "GEMINI_API_KEY" not in env
+        assert "OPEN_ROUTER_API_KEY" not in env
 
 
 def test_destination_mcp_config_isolates_server_env(

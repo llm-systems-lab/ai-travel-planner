@@ -1116,7 +1116,7 @@ async def _select_with_model(
     """Ask the Selection Agent to choose; return ``(candidate, explanation)``.
 
     Returns ``None`` (so the caller keeps the deterministic selection) when there
-    are fewer than two eligible candidates, Gemini is unavailable or errors, the
+    are fewer than two eligible candidates, the model is unavailable or errors, the
     response is not structured, or the chosen id is invalid or over budget. Rate
     limits are not retried, to conserve the free-tier quota.
     """
@@ -1225,7 +1225,7 @@ async def rank_hotels(state: TravelState) -> dict[str, Any]:
 
     Runs after both research agents and before the Itinerary Agent. Python builds
     the candidate combinations and the deterministic selection; when at least two
-    eligible candidates exist and Gemini is available, the Selection Agent picks
+    eligible candidates exist and the model is available, the Selection Agent picks
     one and its valid id overrides the deterministic choice. Any failure keeps the
     deterministic selection, so the budget is respected by default without being a
     hard ceiling. The chosen combination leads ``hotel_options`` and is exposed
@@ -1293,7 +1293,7 @@ def _has_research(state: TravelState) -> bool:
 
 
 def _is_rate_limit_error(exc: Exception) -> bool:
-    """Return True for Gemini rate-limit (429 / RESOURCE_EXHAUSTED) errors."""
+    """Return True for provider rate-limit (HTTP 429 / RESOURCE_EXHAUSTED) errors."""
     if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
         return True
     text = str(exc).upper()
@@ -1301,7 +1301,7 @@ def _is_rate_limit_error(exc: Exception) -> bool:
 
 
 def _retry_delay_seconds(exc: Exception, attempt: int) -> float:
-    """Respect Gemini's suggested retry delay, else use exponential backoff."""
+    """Respect the provider's suggested retry delay, else use exponential backoff."""
     delay = getattr(exc, "retry_delay", None)
     if isinstance(delay, (int, float)):
         return min(float(delay), MAX_RETRY_DELAY_SECONDS)
@@ -1312,7 +1312,7 @@ def _retry_delay_seconds(exc: Exception, attempt: int) -> float:
 
 
 async def _invoke_itinerary_agent(agent: Any, prompt: str) -> Any:
-    """Invoke the agent, retrying temporary Gemini rate-limit errors."""
+    """Invoke the agent, retrying temporary provider rate-limit errors."""
     payload = {"messages": [{"role": "user", "content": prompt}]}
     for attempt in range(1, MAX_ITINERARY_ATTEMPTS + 1):
         try:
@@ -1322,7 +1322,7 @@ async def _invoke_itinerary_agent(agent: Any, prompt: str) -> Any:
                 raise
             delay = _retry_delay_seconds(exc, attempt)
             logger.warning(
-                "Itinerary Agent hit a Gemini rate limit (attempt %d/%d); "
+                "Itinerary Agent hit a provider rate limit (attempt %d/%d); "
                 "retrying in %.1fs",
                 attempt,
                 MAX_ITINERARY_ATTEMPTS,

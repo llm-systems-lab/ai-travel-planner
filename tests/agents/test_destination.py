@@ -1,9 +1,9 @@
-"""Tests for the Destination Agent (mocked; no Gemini or MCP calls)."""
+"""Tests for the Destination Agent (mocked; no OpenRouter or MCP calls)."""
 
 from typing import Any
 
 import pytest
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain.agents.structured_output import ToolStrategy
 
 from travel_agent.agents import destination
 from travel_agent.agents.destination import (
@@ -14,20 +14,9 @@ from travel_agent.agents.destination import (
     DestinationResponse,
     build_conditions_mcp_config,
     build_discovery_mcp_config,
-    build_gemini_model,
     create_destination_agent,
 )
-from travel_agent.config import Settings
 from travel_agent.integrations.geoapify import MUSEUM_CATEGORY, SUPPORTED_CATEGORIES
-
-
-def make_settings(**overrides: Any) -> Settings:
-    base: dict[str, Any] = {
-        "gemini_api_key": "test-key",
-        "gemini_model": "gemini-3.5-flash-lite",
-    }
-    base.update(overrides)
-    return Settings(_env_file=None, **base)
 
 
 class FakeTool:
@@ -75,19 +64,11 @@ def install_fake_adapters(
     return captured
 
 
-def test_build_gemini_model_uses_configured_settings() -> None:
-    model = build_gemini_model(make_settings(gemini_model="gemini-x"))
+def test_destination_response_uses_tool_strategy() -> None:
+    strategy = destination.tool_strategy(DestinationResponse)
 
-    assert isinstance(model, ChatGoogleGenerativeAI)
-    assert model.model == "gemini-x"
-
-
-def test_build_gemini_model_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-
-    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
-        build_gemini_model(make_settings(gemini_api_key=None, google_api_key=None))
+    assert isinstance(strategy, ToolStrategy)
+    assert strategy.schema is DestinationResponse
 
 
 def test_build_mcp_configs_target_both_servers() -> None:
@@ -172,7 +153,7 @@ async def test_create_destination_agent_wires_tools_and_prompt(
         )
         return sentinel_agent
 
-    monkeypatch.setattr(destination, "build_gemini_model", lambda: sentinel_model)
+    monkeypatch.setattr(destination, "build_chat_model", lambda: sentinel_model)
     monkeypatch.setattr(destination, "create_agent", fake_create_agent)
 
     agent, _adapters = await create_destination_agent()
@@ -181,7 +162,8 @@ async def test_create_destination_agent_wires_tools_and_prompt(
     assert captured["model"] is sentinel_model
     assert [tool.name for tool in captured["tools"]] == list(EXPECTED_TOOL_NAMES)
     assert captured["system_prompt"] == SYSTEM_PROMPT
-    assert captured["response_format"] is DestinationResponse
+    assert isinstance(captured["response_format"], ToolStrategy)
+    assert captured["response_format"].schema is DestinationResponse
     assert "middleware" not in captured["extra_kwargs"]
     assert captured["created_inside_context"] is True
     assert sorted(captured["entered"]) == sorted(
@@ -203,7 +185,7 @@ async def test_create_destination_agent_missing_tool_raises(
             TRAVEL_CONDITIONS_SERVER: [FakeTool("get_weather_forecast")],
         },
     )
-    monkeypatch.setattr(destination, "build_gemini_model", lambda: object())
+    monkeypatch.setattr(destination, "build_chat_model", lambda: object())
 
     with pytest.raises(RuntimeError, match="missing expected tools"):
         await create_destination_agent()
@@ -221,7 +203,7 @@ async def test_create_destination_agent_propagates_mcp_errors(
         },
         fail_servers=(TRAVEL_CONDITIONS_SERVER,),
     )
-    monkeypatch.setattr(destination, "build_gemini_model", lambda: object())
+    monkeypatch.setattr(destination, "build_chat_model", lambda: object())
 
     with pytest.raises(RuntimeError, match="connect failed"):
         await create_destination_agent()

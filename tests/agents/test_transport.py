@@ -1,11 +1,11 @@
-"""Tests for the Transport Agent (mocked; no Gemini or SerpApi calls)."""
+"""Tests for the Transport Agent (mocked; no OpenRouter or SerpApi calls)."""
 
 from typing import Any
 
 import pytest
 from langchain.agents.middleware.types import ModelRequest
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
 
 from travel_agent.agents import transport
 from travel_agent.agents.transport import (
@@ -13,20 +13,9 @@ from travel_agent.agents.transport import (
     SYSTEM_PROMPT,
     RequireResearchToolsMiddleware,
     TransportResponse,
-    build_gemini_model,
     build_mcp_config,
     create_transport_agent,
 )
-from travel_agent.config import Settings
-
-
-def make_settings(**overrides: Any) -> Settings:
-    base: dict[str, Any] = {
-        "gemini_api_key": "test-key",
-        "gemini_model": "gemini-3.5-flash-lite",
-    }
-    base.update(overrides)
-    return Settings(_env_file=None, **base)
 
 
 class FakeTool:
@@ -62,31 +51,11 @@ def install_fake_adapter(
     return captured
 
 
-def test_build_gemini_model_uses_configured_settings() -> None:
-    model = build_gemini_model(
-        make_settings(gemini_model="gemini-x", gemini_api_key="test-key")
-    )
+def test_transport_response_uses_tool_strategy() -> None:
+    strategy = transport.tool_strategy(TransportResponse)
 
-    assert isinstance(model, ChatGoogleGenerativeAI)
-    assert model.model == "gemini-x"
-
-
-def test_build_gemini_model_falls_back_to_google_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-
-    model = build_gemini_model(make_settings(gemini_api_key=None, google_api_key="g"))
-
-    assert isinstance(model, ChatGoogleGenerativeAI)
-
-
-def test_build_gemini_model_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-
-    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
-        build_gemini_model(make_settings(gemini_api_key=None, google_api_key=None))
+    assert isinstance(strategy, ToolStrategy)
+    assert strategy.schema is TransportResponse
 
 
 def test_build_mcp_config_targets_travel_search() -> None:
@@ -167,7 +136,7 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
         )
         return sentinel_agent
 
-    monkeypatch.setattr(transport, "build_gemini_model", lambda: sentinel_model)
+    monkeypatch.setattr(transport, "build_chat_model", lambda: sentinel_model)
     monkeypatch.setattr(transport, "create_agent", fake_create_agent)
 
     agent, _adapters = await create_transport_agent()
@@ -181,7 +150,8 @@ async def test_create_transport_agent_wires_config_model_tools_and_prompt(
         "travel-search_search_hotels",
     ]
     assert captured["system_prompt"] == SYSTEM_PROMPT
-    assert captured["response_format"] is TransportResponse
+    assert isinstance(captured["response_format"], ToolStrategy)
+    assert captured["response_format"].schema is TransportResponse
     assert len(captured["middleware"]) == 1
     assert isinstance(captured["middleware"][0], RequireResearchToolsMiddleware)
     assert captured["created_inside_context"] is True
@@ -194,7 +164,7 @@ async def test_create_transport_agent_missing_tool_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_fake_adapter(monkeypatch, [FakeTool("travel-search_search_flights")])
-    monkeypatch.setattr(transport, "build_gemini_model", lambda: object())
+    monkeypatch.setattr(transport, "build_chat_model", lambda: object())
 
     with pytest.raises(RuntimeError, match="missing expected tools") as excinfo:
         await create_transport_agent()
@@ -216,7 +186,7 @@ async def test_create_transport_agent_accepts_prefixed_tool_names(
         FakeTool("travel-search_search_hotels"),
     ]
     install_fake_adapter(monkeypatch, tools)
-    monkeypatch.setattr(transport, "build_gemini_model", lambda: object())
+    monkeypatch.setattr(transport, "build_chat_model", lambda: object())
     monkeypatch.setattr(transport, "create_agent", lambda *a, **k: object())
 
     agent, _adapters = await create_transport_agent()
@@ -228,7 +198,7 @@ async def test_create_transport_agent_propagates_mcp_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_fake_adapter(monkeypatch, [], fail=True)
-    monkeypatch.setattr(transport, "build_gemini_model", lambda: object())
+    monkeypatch.setattr(transport, "build_chat_model", lambda: object())
 
     with pytest.raises(RuntimeError, match="mcp connect failed"):
         await create_transport_agent()

@@ -1,4 +1,4 @@
-"""Tests for prompt-safety hardening (no Gemini or MCP calls)."""
+"""Tests for prompt-safety hardening (no OpenRouter or MCP calls)."""
 
 from datetime import date
 from typing import Any

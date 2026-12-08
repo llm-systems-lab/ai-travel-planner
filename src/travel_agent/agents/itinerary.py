@@ -10,11 +10,10 @@ tools and must not create transit entries as activities.
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.model import build_chat_model, tool_strategy
 from travel_agent.agents.prompt_safety import SECURITY_RULES
-from travel_agent.config import Settings, get_settings
 from travel_agent.schemas import ItineraryDay
 
 
@@ -117,24 +116,6 @@ SYSTEM_PROMPT = (
 ) + SECURITY_RULES
 
 
-def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:
-    """Create the configured Gemini chat model.
-
-    Construction performs no network request; the model is only contacted when
-    the agent is invoked.
-    """
-    resolved = settings or get_settings()
-    api_key = resolved.gemini_api_key or resolved.google_api_key
-    if not api_key:
-        raise ValueError(
-            "GEMINI_API_KEY is not configured. Set it in the environment or `.env`."
-        )
-    return ChatGoogleGenerativeAI(
-        model=resolved.gemini_model,
-        google_api_key=api_key,
-    )
-
-
 async def create_itinerary_agent() -> Any:
     """Create the Itinerary Agent.
 
@@ -143,10 +124,10 @@ async def create_itinerary_agent() -> Any:
     activities and their times. It returns structured output matching
     :class:`ItineraryResponse`.
     """
-    model = build_gemini_model()
+    model = build_chat_model()
     return create_agent(
         model,
         tools=[],
         system_prompt=SYSTEM_PROMPT,
-        response_format=ItineraryResponse,
+        response_format=tool_strategy(ItineraryResponse),
     )
