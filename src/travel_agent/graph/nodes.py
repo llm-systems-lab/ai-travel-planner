@@ -24,6 +24,10 @@ from travel_agent.agents.destination import (
     create_destination_agent,
 )
 from travel_agent.agents.itinerary import ItineraryResponse, create_itinerary_agent
+from travel_agent.agents.prompt_safety import (
+    UNTRUSTED_DATA_INTRO,
+    untrusted_block,
+)
 from travel_agent.agents.selection import SelectionChoice, create_selection_agent
 from travel_agent.agents.transport import TransportResponse, create_transport_agent
 from travel_agent.config import get_settings
@@ -110,7 +114,7 @@ def _transport_prompt(request: TravelRequest) -> str:
     request_json = request.model_dump_json(indent=2, exclude={"telegram_chat_id"})
     return (
         "Research transport for this trip.\n\n"
-        f"Travel request:\n{request_json}\n\n"
+        f"{UNTRUSTED_DATA_INTRO}\n\n{untrusted_block(request_json)}\n\n"
         "First geocode the origin and destination cities and find the "
         "international airports near each (using the discovered IATA codes), "
         "then find flight options for the exact origin, destination and dates, "
@@ -134,7 +138,6 @@ _RESTAURANT_INTERESTS = frozenset(
 
 
 def _destination_prompt(request: TravelRequest) -> str:
-    interests = ", ".join(request.interests) if request.interests else "none specified"
     food_requested = any(
         term.strip().lower() in _RESTAURANT_INTERESTS
         for term in request.interests
@@ -154,12 +157,12 @@ def _destination_prompt(request: TravelRequest) -> str:
     request_json = request.model_dump_json(indent=2, exclude={"telegram_chat_id"})
     return (
         "Research the destination for this trip.\n\n"
-        f"Travel request:\n{request_json}\n\n"
-        f"The traveller's interests are: {interests}. Seek a balanced selection "
-        "that reflects them: include relevant historical and architectural "
-        "landmarks, not only museums. Avoid returning many near-duplicate "
-        "memorials, sculptures or generic attractions, and prefer meaningful "
-        "places over generic points of interest. "
+        f"{UNTRUSTED_DATA_INTRO}\n\n{untrusted_block(request_json)}\n\n"
+        "The traveller's interests are listed in the untrusted data above. Seek "
+        "a balanced selection that reflects them: include relevant historical "
+        "and architectural landmarks, not only museums. Avoid returning many "
+        "near-duplicate memorials, sculptures or generic attractions, and prefer "
+        "meaningful places over generic points of interest. "
         f"{restaurant_guidance}"
         "Use the interests to decide which attractions, museums, historic "
         "buildings, landmarks and restaurants to search for, and to select the "
@@ -803,7 +806,8 @@ def _itinerary_prompt(
         "inclusive; do not omit dates and do not leave a day empty while "
         "researched places are available. Give every activity an explicit start "
         "(`time`) and end (`end_time`) in HH:MM.\n\n"
-        f"{json.dumps(payload, indent=2)}\n\n"
+        f"{UNTRUSTED_DATA_INTRO}\n\n"
+        f"{untrusted_block(json.dumps(payload, indent=2))}\n\n"
         "Spread the researched places across all usable trip days, group nearby "
         "places together, avoid unnecessary backtracking and leave realistic "
         "breaks for meals and travel. Aim for roughly 3 to 5 activities on each "
@@ -851,7 +855,8 @@ def _correction_prompt(
         "restaurant per meal period. Do not invent restaurants or rename "
         "researched places, and do not repeat the same change without "
         "addressing the underlying issue.\n\n"
-        f"{json.dumps(payload, indent=2)}"
+        f"{UNTRUSTED_DATA_INTRO}\n\n"
+        f"{untrusted_block(json.dumps(payload, indent=2))}"
     )
 
 
@@ -1052,7 +1057,8 @@ def _selection_prompt(
     }
     return (
         "Choose the single best flight and hotel combination for this trip.\n\n"
-        f"{json.dumps(payload, indent=2)}\n\n"
+        f"{UNTRUSTED_DATA_INTRO}\n\n"
+        f"{untrusted_block(json.dumps(payload, indent=2))}\n\n"
         "Return the `combination_id` of exactly one combination from the list "
         "above, with a short explanation. Do not invent ids, options or prices."
     )

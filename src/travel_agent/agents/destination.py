@@ -14,6 +14,7 @@ from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.prompt_safety import SECURITY_RULES
 from travel_agent.config import Settings, get_settings
 from travel_agent.integrations.geoapify import (
     CULTURE_CATEGORY,
@@ -98,7 +99,7 @@ SYSTEM_PROMPT = (
     "- Clearly distinguish a search that was unavailable or failed from a "
     "successful search that returned no results.\n"
     "- Avoid unnecessary repeated searches for the same request."
-)
+) + SECURITY_RULES
 
 
 def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:

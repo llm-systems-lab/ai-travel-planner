@@ -13,6 +13,7 @@ from langchain.agents import create_agent
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.prompt_safety import SECURITY_RULES
 from travel_agent.config import Settings, get_settings
 from travel_agent.schemas import ItineraryDay
 
@@ -113,7 +114,7 @@ SYSTEM_PROMPT = (
     "activities on the same day must not overlap.\n"
     "- Leave optional fields unset when the information is not available; do "
     "not fill them with invented values."
-)
+) + SECURITY_RULES
 
 
 def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:

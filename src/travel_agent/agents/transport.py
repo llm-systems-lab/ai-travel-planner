@@ -19,6 +19,7 @@ from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from travel_agent.agents.prompt_safety import SECURITY_RULES
 from travel_agent.config import Settings, get_settings
 from travel_agent.mcp_servers.env import server_env
 from travel_agent.paths import project_root
@@ -105,7 +106,7 @@ SYSTEM_PROMPT = (
     "successful search that returned no offers.\n"
     "- Never claim that a booking has been made; you only present options.\n"
     "- Avoid unnecessary repeated searches for the same request."
-)
+) + SECURITY_RULES
 
 
 def build_gemini_model(settings: Settings | None = None) -> ChatGoogleGenerativeAI:
