@@ -130,6 +130,7 @@ async def stream_progress(
     state: dict[str, Any],
     config: dict[str, Any],
     on_completed: Callable[[TravelPlan], Awaitable[UUID | None]] | None = None,
+    on_release: Callable[[], None] | None = None,
 ) -> AsyncIterator[str]:
     """Yield SSE strings for a workflow run: progress, then completed or error.
 
@@ -143,6 +144,10 @@ async def stream_progress(
     success; it returns the persisted trip id (or ``None`` when not persisted),
     which is added to the ``completed`` event. A failure in it is logged and never
     becomes an ``error`` event.
+
+    ``on_release`` (optional) is invoked exactly once when the stream ends,
+    fails, or is cancelled, so the caller's workflow concurrency slot is always
+    freed (including on client disconnect). It runs before persistence.
     """
     agen = workflow.astream_events(state, config, version="v2")
     iterator = agen.__aiter__()
@@ -177,6 +182,8 @@ async def stream_progress(
         return
     finally:
         await _dispose(agen, pending)
+        if on_release is not None:
+            on_release()
 
     plan = final_state.get("final_plan") if final_state is not None else None
     if isinstance(plan, TravelPlan):
