@@ -476,6 +476,13 @@ Key points:
   applies). Hotel prices carry the currency the provider actually used, and `currency` is
   `null` rather than guessed when it cannot be established reliably. Hotel options may
   carry verified `images` (absolute URLs only) when the provider returned photos.
+- **`hotel_categories`** — the same hotels grouped into `Budget`/`Comfort`/`Premium` (all
+  three keys always present), ranked by quality within each and capped to 5 per category
+  for display. The selected hotel and the AI-recommended hotel are always kept visible;
+  the full, uncapped set stays in `hotel_options`.
+- **`ai_recommended_hotel`** — the hotel recommended when the plan was generated. It
+  stays fixed when you re-select a different hotel, so it is separate from
+  `selected_hotel`.
 - **`estimated_total_cost`** — the selected flight price plus the selected hotel total. It
   is `null` when either selected option or price is missing, or when the two prices are not
   both in the requested currency (no conversion is applied); `notes` explains why.

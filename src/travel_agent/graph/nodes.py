@@ -34,11 +34,12 @@ from travel_agent.config import get_settings
 from travel_agent.flights import STATUS_NOT_CALLED as FLIGHTS_NOT_CALLED
 from travel_agent.flights import extract_flights
 from travel_agent.hotels import (
-    STATUS_NOT_CALLED as HOTELS_NOT_CALLED,
-)
-from travel_agent.hotels import (
+    MAX_HOTELS_PER_CATEGORY,
     categorize_hotels,
     extract_hotels,
+)
+from travel_agent.hotels import (
+    STATUS_NOT_CALLED as HOTELS_NOT_CALLED,
 )
 from travel_agent.integrations.geoapify import (
     CULTURE_CATEGORY,
@@ -2098,13 +2099,18 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
     centre = (weather.latitude, weather.longitude) if weather is not None else None
     # Categorise every returned hotel (over-budget, unpriced and other-currency
     # included) against the remaining budget after the selected flight; the
-    # budget guides the category, it never removes an option.
+    # budget guides the category, it never removes an option. Each category is
+    # capped for display, always keeping the selected/recommended hotel visible.
+    ai_recommended = state.get("selected_hotel")
+    keep_visible = [ai_recommended] if ai_recommended is not None else []
     hotel_categories = categorize_hotels(
         hotel_options,
         request,
         places=state.get("places"),
         city_centre=centre,
         reference_budget=_remaining_hotel_budget(state.get("selected_flight"), request),
+        limit=MAX_HOTELS_PER_CATEGORY,
+        must_include=keep_visible,
     )
     notes = [*state.get("notes", []), *_missing_data_notes(state)]
     if cost is None:
@@ -2123,6 +2129,7 @@ def build_travel_plan(state: TravelState) -> TravelPlan:
         currency=request.currency,
         selected_flight=state.get("selected_flight"),
         selected_hotel=state.get("selected_hotel"),
+        ai_recommended_hotel=ai_recommended,
         notes=notes,
     )
     quality = _assess_plan_quality(plan)
@@ -2152,12 +2159,20 @@ def reselect_hotel(plan: TravelPlan, hotel_id: str) -> TravelPlan | None:
     hotel_options = _selected_first(list(plan.hotel_options), selected)
     weather = plan.weather
     centre = (weather.latitude, weather.longitude) if weather is not None else None
+    # Keep the newly selected hotel and the original AI recommendation visible in
+    # their categories; the recommendation itself is preserved untouched so the
+    # "AI Recommended" badge does not move with the selection.
+    keep_visible = [
+        hotel for hotel in (selected, plan.ai_recommended_hotel) if hotel is not None
+    ]
     hotel_categories = categorize_hotels(
         hotel_options,
         request,
         places=plan.places,
         city_centre=centre,
         reference_budget=_remaining_hotel_budget(plan.selected_flight, request),
+        limit=MAX_HOTELS_PER_CATEGORY,
+        must_include=keep_visible,
     )
     for category, hotels in hotel_categories.items():
         hotel_categories[category] = _selected_first(hotels, selected)
