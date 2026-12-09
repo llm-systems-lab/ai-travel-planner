@@ -25,6 +25,7 @@ from travel_agent.api.concurrency import (
     acquire_workflow,
     release_workflow,
 )
+from travel_agent.api.rate_limit import RATE_LIMIT_DETAIL, check_generation_limit
 from travel_agent.api.streaming import stream_progress
 from travel_agent.db.dependencies import (
     TRIP_HISTORY_UNAVAILABLE_DETAIL,
@@ -119,6 +120,23 @@ def _require_repository(repository: TripRepository | None) -> TripRepository:
             detail=TRIP_HISTORY_UNAVAILABLE_DETAIL,
         )
     return repository
+
+
+def _enforce_generation_limit(client_id: UUID) -> None:
+    """Record a generation attempt and raise ``429`` once the quota is spent.
+
+    Shared by the REST and SSE endpoints so both draw on the same per-client
+    rolling window. Callers invoke it exactly once per request, after the
+    workflow slot is acquired and immediately before the workflow starts, so a
+    busy ``503`` never consumes quota while a failed generation still counts.
+    """
+    decision = check_generation_limit(client_id)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=RATE_LIMIT_DETAIL,
+            headers={"Retry-After": str(decision.retry_after)},
+        )
 
 
 def _destination_coordinates(
@@ -251,6 +269,11 @@ async def create_trip(
     single slot is already taken the request fails fast with ``503`` instead of
     queueing. The slot is held only for the workflow itself, never while the plan
     is persisted.
+
+    Each client (``X-Client-ID``) may start at most five generations per rolling
+    hour, shared with the SSE endpoint. The attempt is recorded once the workflow
+    slot is acquired (a busy ``503`` does not consume quota); a sixth attempt
+    fails with ``429`` and a ``Retry-After`` header before the workflow starts.
     """
     config = run_config()
     if not await acquire_workflow():
@@ -259,7 +282,10 @@ async def create_trip(
             detail=PLANNING_BUSY_DETAIL,
         )
     try:
+        _enforce_generation_limit(client_id)
         result = await workflow.ainvoke(create_initial_state(request), config)
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Travel planning workflow raised an unexpected error.")
         raise HTTPException(
@@ -389,6 +415,11 @@ async def stream_trip(
     plus the persisted ``trip_id`` (or an ``error`` event on failure). On success
     the plan is stored once for the client (``X-Client-ID``) when persistence is
     configured; the ``completed`` event exposes the stored trip's id.
+
+    Shares the per-client generation quota with ``POST /api/v1/trips``. The
+    attempt is recorded once the workflow slot is acquired (a busy ``503`` does
+    not consume quota); a sixth attempt fails with ``429`` and a ``Retry-After``
+    header before any streaming begins.
     """
     state = create_initial_state(request)
     config = run_config()
@@ -405,6 +436,11 @@ async def stream_trip(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=PLANNING_BUSY_DETAIL,
         )
+    try:
+        _enforce_generation_limit(client_id)
+    except HTTPException:
+        release_workflow()
+        raise
 
     return StreamingResponse(
         stream_progress(

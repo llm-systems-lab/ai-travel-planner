@@ -8,6 +8,7 @@ from mcp.server.mcpserver import Context
 
 from travel_agent.integrations.geoapify import AIRPORT_CATEGORY, GeoapifyError
 from travel_agent.mcp_servers.travel_discovery.server import (
+    AIRPORT_SEARCH_LIMIT,
     AIRPORT_SEARCH_RADIUS_METERS,
     DEFAULT_PLACES_LIMIT,
     MAX_AIRPORT_CODES,
@@ -211,7 +212,11 @@ async def test_search_airports_uses_fixed_radius_for_warsaw() -> None:
     )
 
     client.search_places.assert_awaited_once_with(
-        52.2297, 21.0122, AIRPORT_CATEGORY, 50_000
+        52.2297,
+        21.0122,
+        AIRPORT_CATEGORY,
+        AIRPORT_SEARCH_RADIUS_METERS,
+        limit=AIRPORT_SEARCH_LIMIT,
     )
     assert result["iata_codes"] == ["WAW"]
 
@@ -229,10 +234,44 @@ async def test_search_airports_uses_fixed_radius_for_london() -> None:
     )
 
     client.search_places.assert_awaited_once_with(
-        51.5074, -0.1278, AIRPORT_CATEGORY, 50_000
+        51.5074,
+        -0.1278,
+        AIRPORT_CATEGORY,
+        AIRPORT_SEARCH_RADIUS_METERS,
+        limit=AIRPORT_SEARCH_LIMIT,
     )
     assert result["iata_codes"] == ["LHR"]
     assert result["airports"][0]["name"] == "Heathrow Airport"
+
+
+@pytest.mark.asyncio
+async def test_search_airports_uses_wide_radius_and_explicit_limit() -> None:
+    """A wider radius must be paired with an explicit Geoapify page size.
+
+    The default 20-result Geoapify page could truncate a wide radius before the
+    nearest-first ranking runs, so ``search_airports`` must forward an explicit
+    ``limit`` alongside the 100 km radius.
+    """
+    client = AsyncMock()
+    client.search_places.return_value = {
+        "features": [_airport_feature(name="Charles de Gaulle", iata="CDG")]
+    }
+    ctx = _context(client)
+
+    result = await search_airports(
+        ctx=ctx, latitude=48.8566, longitude=2.3522, city="Paris"
+    )
+
+    client.search_places.assert_awaited_once_with(
+        48.8566,
+        2.3522,
+        AIRPORT_CATEGORY,
+        100_000,
+        limit=50,
+    )
+    assert AIRPORT_SEARCH_RADIUS_METERS == 100_000
+    assert AIRPORT_SEARCH_LIMIT == 50
+    assert result["iata_codes"] == ["CDG"]
 
 
 @pytest.mark.asyncio
@@ -243,8 +282,8 @@ async def test_search_airports_schema_hides_radius() -> None:
     properties = tool.input_schema.get("properties", {})
     assert "radius" not in properties
     assert set(properties) == {"latitude", "longitude", "city"}
-    assert "50 km" in (tool.description or "")
-    assert AIRPORT_SEARCH_RADIUS_METERS == 50_000
+    assert "100 km" in (tool.description or "")
+    assert AIRPORT_SEARCH_RADIUS_METERS == 100_000
 
 
 @pytest.mark.asyncio

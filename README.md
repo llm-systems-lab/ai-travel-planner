@@ -6,6 +6,11 @@ An AI-powered travel-planning service — a FastAPI backend plus a React fronten
 turns a structured travel request into a researched, day-by-day travel plan and
 (optionally) delivers it through Telegram.
 
+**Live Demo:** [thankful-stone-09f8a5e10.5.azurestaticapps.net](https://thankful-stone-09f8a5e10.5.azurestaticapps.net)
+— the React frontend is hosted on Azure Static Web Apps and the FastAPI backend runs on
+Render. The deployed site is password-protected: you need the shared access password to
+open it and plan a trip.
+
 Given a request — origin, destination, dates, travellers, interests and pace — the
 workflow researches flights and hotels, discovers destination places and weather, selects
 the best flight + hotel combination within the budget, builds a multi-day itinerary with
@@ -93,8 +98,8 @@ Implemented in this repository:
   `estimated_total_cost` is the selected flight plus the selected hotel, and is `null` when
   either price is missing or not in the requested currency.
 - **Airport discovery with a predictable limit.** Nearby international airports are
-  discovered by Geoapify (fixed 50 km radius) and capped at the 10 most relevant IATA codes
-  per location.
+  discovered by Geoapify (fixed 100 km radius, 50-result page) and capped at the 10 most
+  relevant IATA codes per location.
 - **Coordinate provenance** so GPS points that came from the model (rather than Geoapify)
   are not presented as verified walking routes.
 - **Telegram delivery** with message-length splitting.
@@ -281,6 +286,8 @@ cp .env.example .env
 | `LANGSMITH_PROJECT` | No | LangSmith project name (when tracing) |
 | `TRACING_RUN_TYPE` | No | Classifies the run as `prod`, `smoke` or `pytest` (written only as the `run_type` metadata attribute). Set to `prod` on Render; the smoke scripts force `smoke` and the test suite forces `pytest`. Unset locally attaches nothing; an invalid value raises an error. |
 | `CORS_ALLOW_ORIGINS` | No | Comma-separated browser origins allowed to call the API (default `http://localhost:5173`). Add the deployed frontend origin (for example the Azure Static Web Apps URL) for production; no code change is needed. |
+| `APP_ACCESS_PASSWORD` | Yes | Shared password that callers exchange for a 24-hour access token at `POST /api/v1/auth/access`; required to open the deployed frontend/API. |
+| `APP_ACCESS_TOKEN_SECRET` | Yes | Server-side secret (HS256) that signs the access token; never expose or commit it. |
 
 ### Where to get the keys
 

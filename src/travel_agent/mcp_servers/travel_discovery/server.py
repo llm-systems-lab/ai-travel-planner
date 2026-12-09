@@ -46,11 +46,16 @@ DEFAULT_PLACES_LIMIT = 60
 # Airports are farther from a city centre than typical places; a wider fixed
 # radius is used while still going through the shared ``search_places`` call.
 # The radius is not exposed as a tool argument so it cannot be overridden.
-AIRPORT_SEARCH_RADIUS_METERS = 50_000
+AIRPORT_SEARCH_RADIUS_METERS = 100_000
 
 # Google Flights / SerpApi accept a limited number of IATA codes per location;
 # cap discovery to the ten best-ranked airports for each requested city.
 MAX_AIRPORT_CODES = 10
+
+# Geoapify returns 20 places by default; airports are sparse, so request a
+# larger page explicitly so a wide radius is not silently truncated before the
+# nearest-first ranking runs. Still a single request per city.
+AIRPORT_SEARCH_LIMIT = 50
 _EARTH_RADIUS_KM = 6371.0
 
 # A caller-supplied place-search radius is bounded so a runaway value cannot be
@@ -334,21 +339,27 @@ async def search_airports(
 ) -> dict[str, Any]:
     """Search for international airports near coordinates.
 
-    The search always uses a fixed 50 km (50000 m) radius around the given
+    The search always uses a fixed 100 km (100000 m) radius around the given
     coordinates; the radius is not a tool argument and cannot be changed.
-    Discovery is limited to the 10 most relevant airports (those with a valid
-    IATA code first, then the nearest to the coordinates) to respect the
-    SerpApi limit on IATA codes per location. ``city`` is an optional label
-    used only for logging. Returns structured airports (``name``, ``iata``,
-    ``address``, ``latitude``, ``longitude``) and the list of valid
-    ``iata_codes`` discovered, in ranked order, without duplicates.
+    Discovery requests an explicit Geoapify page of :data:`AIRPORT_SEARCH_LIMIT`
+    results so a wider radius is not silently truncated before ranking, then is
+    limited to the 10 most relevant airports (those with a valid IATA code
+    first, then the nearest to the coordinates) to respect the SerpApi limit on
+    IATA codes per location. ``city`` is an optional label used only for
+    logging. Returns structured airports (``name``, ``iata``, ``address``,
+    ``latitude``, ``longitude``) and the list of valid ``iata_codes``
+    discovered, in ranked order, without duplicates.
     """
     _validate_coordinates(latitude, longitude)
     client = _client(ctx)
     label = city or f"({latitude}, {longitude})"
     try:
         response = await client.search_places(
-            latitude, longitude, AIRPORT_CATEGORY, AIRPORT_SEARCH_RADIUS_METERS
+            latitude,
+            longitude,
+            AIRPORT_CATEGORY,
+            AIRPORT_SEARCH_RADIUS_METERS,
+            limit=AIRPORT_SEARCH_LIMIT,
         )
     except GeoapifyError as exc:
         logger.warning("Airport search failed for %s: %s", label, exc)

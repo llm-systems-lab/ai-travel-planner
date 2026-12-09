@@ -83,3 +83,15 @@ def _disable_trip_repository() -> Iterator[None]:
     app.dependency_overrides[get_trip_repository] = lambda: None
     yield
     app.dependency_overrides.pop(get_trip_repository, None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_generation_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test an isolated, empty generation rate limiter.
+
+    Keeps the process-wide limiter from carrying attempts between tests, so a
+    test that makes several ``/trips`` calls never inherits another test's quota.
+    """
+    from travel_agent.api import rate_limit
+
+    monkeypatch.setattr(rate_limit, "generation_limiter", rate_limit.RateLimiter())

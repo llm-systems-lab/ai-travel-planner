@@ -277,8 +277,8 @@ recommendation and does not change when `selected_hotel` is re-selected.
   and airports. Category identifiers come from the allowlist in
   `integrations/geoapify/categories.py`; **never let arbitrary LLM categories reach the
   API** — reject unsupported categories before any HTTP request. Only root categories are
-  listed (no parent/child overlap). Airports use a fixed 50 km radius, capped at 10 IATA
-  codes.
+  listed (no parent/child overlap). Airports use a fixed 100 km radius and an explicit
+  50-result Geoapify page, capped at 10 IATA codes.
 - **OpenRouteService** — walking directions and distance matrices for itinerary grouping
   and validation; prefer a distance matrix over many single-route calls.
 - **Infoplaza** — daily weather forecasts (Weather Forecast API) for the Travel Conditions
