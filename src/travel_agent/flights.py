@@ -183,9 +183,13 @@ def _direction(option: Any) -> dict[str, Any] | None:
         return None
 
     flight_number = first.get("flight_number")
-    segments = [
-        segment for segment in (_segment(leg) for leg in legs) if segment is not None
-    ]
+    # Only a connecting itinerary has intermediate segments worth showing; a
+    # direct (single-leg) direction would just repeat the summary.
+    segments = (
+        [segment for segment in (_segment(leg) for leg in legs) if segment is not None]
+        if len(legs) > 1
+        else []
+    )
     return {
         "airline": airline,
         "flight_number": flight_number if isinstance(flight_number, str) else None,
